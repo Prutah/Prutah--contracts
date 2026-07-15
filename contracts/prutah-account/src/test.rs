@@ -1,0 +1,118 @@
+//! Exercises the owner-facing admin API through storage and business logic.
+//! `__check_auth` itself is signature-gated by the network and is better
+//! covered by an integration test with real ed25519 keys (see
+//! `scripts/deploy-testnet.sh` and the CONTRIBUTING.md walkthrough) — these
+//! tests use `mock_all_auths` to isolate everything behind `require_auth`.
+
+use crate::{Error, PrutahAccount, PrutahAccountClient};
+use policy::{Allowlist, Budget, Policy, Window};
+use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Vec};
+
+fn setup(env: &Env) -> PrutahAccountClient {
+    let contract_id = env.register(PrutahAccount, ());
+    PrutahAccountClient::new(env, &contract_id)
+}
+
+fn owner_key(env: &Env) -> BytesN<32> {
+    BytesN::from_array(env, &[7u8; 32])
+}
+
+fn agent_key(env: &Env, byte: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[byte; 32])
+}
+
+fn open_policy(env: &Env, asset: &Address) -> Policy {
+    Policy {
+        budgets: Vec::from_array(
+            env,
+            [Budget {
+                cap: 1_000,
+                window: Window::Daily,
+                spent: 0,
+                window_start: 0,
+            }],
+        ),
+        allowlist: Allowlist::Any,
+        per_tx_cap: 100,
+        assets: Vec::from_array(env, [asset.clone()]),
+        valid_until: None,
+        active: true,
+    }
+}
+
+#[test]
+fn initialize_then_add_agent_persists_policy() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 1);
+
+    client.initialize(&owner_key(&env));
+    client.add_agent(&agent, &open_policy(&env, &asset));
+
+    let stored = client.get_policy(&agent).expect("policy stored");
+    assert_eq!(stored.per_tx_cap, 100);
+}
+
+#[test]
+fn double_initialize_fails() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    client.initialize(&owner_key(&env));
+
+    let result = client.try_initialize(&owner_key(&env));
+    assert_eq!(result, Err(Ok(Error::AlreadyInitialized)));
+}
+
+#[test]
+fn remove_agent_clears_policy() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 2);
+
+    client.initialize(&owner_key(&env));
+    client.add_agent(&agent, &open_policy(&env, &asset));
+    client.remove_agent(&agent);
+
+    assert_eq!(client.get_policy(&agent), None);
+}
+
+#[test]
+fn pause_then_unpause_roundtrips() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 3);
+
+    client.initialize(&owner_key(&env));
+    client.add_agent(&agent, &open_policy(&env, &asset));
+
+    client.pause(&agent);
+    client.unpause(&agent);
+
+    // No panic and the policy survives the round trip untouched.
+    assert_eq!(client.get_policy(&agent).unwrap().per_tx_cap, 100);
+}
+
+#[test]
+fn update_policy_replaces_budgets() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 4);
+
+    client.initialize(&owner_key(&env));
+    client.add_agent(&agent, &open_policy(&env, &asset));
+
+    let mut tightened = open_policy(&env, &asset);
+    tightened.per_tx_cap = 10;
+    client.update_policy(&agent, &tightened);
+
+    assert_eq!(client.get_policy(&agent).unwrap().per_tx_cap, 10);
+}

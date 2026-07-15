@@ -1,1 +1,174 @@
 # Prutah--contracts
+
+The on-chain policy engine of the Prutah suite — Soroban smart-account policies that make it cryptographically impossible for an AI agent to spend outside its mandate: per-period budgets, merchant allowlists, per-transaction caps, and instant revocation.
+
+![License](https://img.shields.io/badge/license-Apache--2.0-blue)
+![Build](https://img.shields.io/badge/build-CI-lightgrey)
+![Network](https://img.shields.io/badge/stellar-soroban-brightgreen)
+
+Part of **Prutah** — the full-stack x402 agent-payments suite for Stellar. Prutah (פרוטה) is the Hebrew word for a small coin — historically the smallest unit of currency in circulation, minted for amounts too small to matter to anyone but the ledger. This repo is where that accounting lives: the rules that decide, down to the last prutah, whether a spend is authorized. See the umbrella repo for the big picture; `payer-sdk` is this repo's primary consumer.
+
+## The Problem This Repo Solves
+
+x402 lets AI agents pay for APIs autonomously with stablecoin micropayments. That immediately raises the question every operator asks before giving an agent a funded key: "What stops it from draining the wallet?"
+
+Application-layer guardrails — a budget check inside the agent's code — are not an answer. Agents get prompt-injected, SDKs get bypassed, code has bugs, and a raw Stellar keypair can sign anything. If policy lives in software the agent runs, the agent (or whoever hijacks it) can route around it.
+
+Prutah's answer: policy lives in the account itself. Stellar's smart-account architecture lets a Soroban contract be the account, with authorization decided by the contract's own `__check_auth` logic. The agent's key becomes a scoped signer on a policy-governed account. When the agent tries to sign a payment that exceeds its budget, pays an unlisted merchant, or breaches its per-transaction cap, the signature is rejected at the protocol level — not by our SDK, not by a server, by the network's authorization check itself.
+
+The security claim of the entire Prutah suite reduces to this repo: the agent's key cannot spend outside policy, even if every line of off-chain code is compromised.
+
+## What Lives Here / What Doesn't
+
+**Here:** the smart-account contract, the policy modules (budget, allowlist, caps, time rules), spend accounting, revocation, and the events that make audit trails possible.
+
+**Not here:** x402 message handling and payment construction (→ `core`), the agent-facing SDK that builds and submits transactions (→ `payer-sdk`), indexing and alerting (→ `backend`), and the policy-management UI (→ `dashboard`). This repo has one job: decide, on-chain, whether a spend is authorized.
+
+## Architecture
+
+```
+                       owner key (human / org multisig)
+                                   │ administers
+                                   ▼
+┌─────────────────────────────────────────────────────────────┐
+│  prutah_account            (custom account contract)         │
+│  __check_auth(payload, signatures, auth_context)             │
+│     │ owner signature?  → full authority                     │
+│     │ agent signature?  → consult policy for that agent      │
+│     ▼                                                        │
+│  policy evaluation:                                          │
+│    budget window ✓   allowlist ✓   per-tx cap ✓   active ✓   │
+│    → authorize + record spend        else → REJECT           │
+└─────────────────────────────────────────────────────────────┘
+          ▲ holds                         │ emits
+   USDC / EURC balances            spend / policy events → backend indexer
+          ▲ spends via
+   x402 payments built by payer-sdk, signed by the agent key
+```
+
+One account, two classes of signer: owner keys (human or org multisig, full authority, manage policies) and agent keys (can only trigger payments that pass their attached policy). Multiple agents, each with an independent policy, can share one funded account.
+
+## The Contracts
+
+### 1. `prutah_account` — the custom account
+
+The Soroban custom-account contract that is the agent's wallet. Implements `__check_auth`, the function the Stellar network invokes to decide whether a signature authorizes a transaction.
+
+| Function | Auth | Purpose |
+| --- | --- | --- |
+| `__check_auth(signature_payload, signatures, auth_contexts)` | protocol | The enforcement point: verifies the signature, identifies the signer class, and — for agent keys — evaluates the attached policy against the payment in `auth_contexts`. Rejection here is a failed transaction, full stop. |
+| `add_agent(agent_pubkey, policy)` | owner | Registers an agent key with its policy |
+| `remove_agent(agent_pubkey)` | owner | Instant revocation — the key is dead on the next ledger |
+| `update_policy(agent_pubkey, policy)` | owner | Replace an agent's policy (tightening applies immediately; see design notes) |
+| `pause(agent_pubkey)` / `unpause(agent_pubkey)` | owner | Emergency stop without deleting policy state |
+| `rotate_owner(new_owner)` | owner (timelocked) | Owner key rotation |
+
+### 2. `policy` — the rule set (library crate, evaluated inside `__check_auth`)
+
+A policy is a declarative struct, not code — agents and dashboards can read exactly what an agent may do:
+
+```rust
+pub struct Policy {
+    pub budgets: Vec<Budget>,        // e.g. 50 USDC / day AND 500 USDC / month
+    pub allowlist: Allowlist,        // payee addresses; Any | List
+    pub per_tx_cap: i128,            // max single payment
+    pub assets: Vec<Address>,        // which tokens the agent may spend (USDC, EURC)
+    pub valid_until: Option<u64>,    // hard expiry (ledger time)
+    pub active: bool,
+}
+
+pub struct Budget {
+    pub cap: i128,
+    pub window: Window,              // Daily | Weekly | Monthly (ledger-time based)
+    pub spent: i128,                 // accounted on every authorized payment
+    pub window_start: u64,
+}
+```
+
+Evaluation rules worth knowing:
+
+- Budgets are windows over ledger time, rolled over lazily at evaluation — no keeper bots, no cron. Multiple budgets compose with AND semantics (a payment must fit every window).
+- Allowlists match payee addresses on-chain. Domain-level allowlisting ("api.example.com") is an off-chain concept — `payer-sdk` maps domains to payee addresses before signing, but the chain enforces addresses, because that's what the chain can verify. The README of `payer-sdk` documents this split honestly; do not expect the contract to know what a URL is.
+- Deny by default. An agent with no policy, an expired policy, or a paused policy signs nothing.
+
+### 3. `events` — the audit surface
+
+Every decision emits a structured event, because an audit trail you can't index is a diary, not an audit:
+
+| Event | Emitted when |
+| --- | --- |
+| `spend(agent, payee, asset, amount, budget_state)` | Payment authorized |
+| `reject(agent, payee, asset, amount, reason)` | Payment refused — reason is a typed enum (`OverBudget`, `NotAllowlisted`, `OverCap`, `Expired`, `Paused`, `BadAsset`) |
+| `policy_updated(agent, old_hash, new_hash)` | Policy change |
+| `agent_added` / `agent_removed` / `paused` / `unpaused` | Lifecycle |
+
+`backend` indexes these into the queryable audit trail and alerting ("agent hit 80% of monthly budget") that `dashboard` displays. The contract emits; it never stores history beyond current budget state — history is the indexer's job.
+
+## Interface for Downstream Repos
+
+The exact surface `payer-sdk` and `backend` build against (copied into their READMEs per the org's interface-mirroring rule):
+
+```rust
+// payer-sdk (via core) — read before building a payment:
+fn get_policy(agent: BytesN<32>) -> Option<Policy>;      // pre-check locally, fail fast
+fn get_budget_state(agent: BytesN<32>) -> Vec<Budget>;   // remaining headroom
+
+// the payment itself: a standard token transfer authorized by the
+// smart account — enforcement happens inside __check_auth, invisibly
+// to the caller. There is no "spend()" function to call; the policy
+// gates the signature, not a bespoke payment path.
+
+// backend — index these event topics:
+//   ("prutah", "spend"), ("prutah", "reject"), ("prutah", "policy")
+```
+
+That design point matters: because enforcement lives in `__check_auth`, any payment the agent key signs is policed — including ones constructed by tools other than our SDK. There is no unpoliced code path to forget about.
+
+## Security Model
+
+- Enforcement at the signature, not in software. A fully compromised agent, SDK, or server cannot exceed policy; the worst it can do is spend up to policy — which is exactly the blast radius the owner chose when setting the budget.
+- Revocation is one owner transaction and takes effect network-wide on the next ledger. No token approvals to hunt down.
+- Owner keys never touch agent runtime. The owner administers; the agent spends. The contract enforces that separation — an agent key cannot modify its own policy, pause state, or the agent set. (Obvious, but stated because it's the invariant every test hammers.)
+- Loosening vs. tightening: policy tightening applies immediately; the contract has no delay mechanism an attacker could race. Governance-style timelocks apply only to `rotate_owner`.
+- Audited via the Soroban Audit Bank before mainnet; the invariant test suite (no path allows spend > budget, no agent self-administration, revoked means rejected) runs in CI on every PR and gates merge.
+
+## Roadmap
+
+| Milestone | Scope | Status |
+| --- | --- | --- |
+| M1 | `prutah_account` + budget/cap/allowlist policy, testnet, invariant suite | 🔨 In progress |
+| M2 | Multi-budget composition, expiry, pause/unpause, typed reject events | Planned |
+| M3 | Owner multisig + timelocked rotation; policy templates (read-only helpers) | Planned |
+| M4 | Approval escalation: payments above a threshold park as pending until an owner co-signs | Planned |
+| M5 | Audit Bank review, mainnet deployment, deployment addresses published here | Planned |
+
+## Contributing
+
+The rule of this repo: it is small on purpose. Every line inside `__check_auth` runs on every payment and is security-critical; feature ideas that can live off-chain belong in `payer-sdk` or `backend`.
+
+- 🟢 **good-first-issue** — test cases for policy edge conditions (window rollover at boundaries, zero-amount payments, multi-asset), docs, error-message clarity
+- 🟡 **help-wanted** — gas/instruction budget profiling of `__check_auth`, policy template helpers, fuzzing harnesses
+- 🔴 **security-critical** — anything touching `__check_auth`, budget accounting, or signer classification: requires a written invariant-impact note and two reviews
+
+```bash
+git clone <this-repo-url> Prutah--contracts && cd Prutah--contracts
+cargo test                       # unit + invariant suite
+stellar contract build           # build Wasm
+./scripts/deploy-testnet.sh      # deploy + register a demo agent
+```
+
+See `CONTRIBUTING.md` for the invariant-note format and testnet walkthrough.
+
+## Ecosystem Alignment
+
+- Built on Stellar's smart-account / custom-account architecture (`__check_auth`) — the chain-native capability that makes signature-level policy possible, and a core reason this suite is built on Stellar rather than elsewhere
+- Serves the x402 agent-payments economy, named by SDF as a 2026 agent-tooling priority
+- Spends the stablecoins the ecosystem runs on (USDC, EURC) through standard token interfaces — no bespoke assets, full composability
+
+## License
+
+Apache-2.0
+
+---
+
+*Prutah contracts: the agent holds a key, not authority. Authority lives here.*

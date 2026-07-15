@@ -1,0 +1,338 @@
+#![no_std]
+
+//! `prutah_account` — the custom Soroban account contract.
+//!
+//! This is the enforcement point of the whole suite: `__check_auth` is the
+//! function the Stellar network calls to decide whether a signature
+//! authorizes a transaction. For owner signatures that's a plain ed25519
+//! check. For agent signatures, every `Context` in the transaction is
+//! matched against a token `transfer` call and run through
+//! `policy::evaluate` — any context that isn't an allowed transfer, or a
+//! transfer that fails policy, fails the whole authorization. Deny by
+//! default is enforced here, not just documented.
+
+use policy::{Policy, RejectReason};
+use soroban_sdk::{
+    auth::{Context, CustomAccountInterface},
+    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN,
+    Env, Hash, TryFromVal, Vec,
+};
+
+#[contracterror]
+#[derive(Copy, Clone, Debug, Eq, PartialEq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Error {
+    NotInitialized = 1,
+    AlreadyInitialized = 2,
+    Unauthorized = 3,
+    AgentNotFound = 4,
+    AgentAlreadyExists = 5,
+    UnsupportedContext = 6,
+    RotationNotReady = 7,
+    RejectOverBudget = 10,
+    RejectNotAllowlisted = 11,
+    RejectOverCap = 12,
+    RejectExpired = 13,
+    RejectPaused = 14,
+    RejectBadAsset = 15,
+}
+
+impl From<RejectReason> for Error {
+    fn from(reason: RejectReason) -> Self {
+        match reason {
+            RejectReason::OverBudget => Error::RejectOverBudget,
+            RejectReason::NotAllowlisted => Error::RejectNotAllowlisted,
+            RejectReason::OverCap => Error::RejectOverCap,
+            RejectReason::Expired => Error::RejectExpired,
+            RejectReason::Paused => Error::RejectPaused,
+            RejectReason::BadAsset => Error::RejectBadAsset,
+        }
+    }
+}
+
+/// Owner rotation is timelocked so a compromised owner key can't be
+/// replaced faster than the legitimate owner can notice and react.
+const ROTATION_TIMELOCK_SECONDS: u64 = 48 * 60 * 60;
+
+#[contracttype]
+#[derive(Clone)]
+pub struct AgentState {
+    pub policy: Policy,
+    pub paused: bool,
+}
+
+#[contracttype]
+#[derive(Clone)]
+pub struct PendingOwner {
+    pub new_owner: BytesN<32>,
+    pub unlock_at: u64,
+}
+
+#[contracttype]
+pub enum DataKey {
+    Owner,
+    PendingOwner,
+    Agent(BytesN<32>),
+}
+
+/// The signature payload `__check_auth` receives: which key class signed,
+/// and its raw ed25519 signature over the transaction hash.
+#[contracttype]
+pub enum Signature {
+    Owner(BytesN<64>),
+    Agent(BytesN<32>, BytesN<64>),
+}
+
+#[contract]
+pub struct PrutahAccount;
+
+#[contractimpl]
+impl PrutahAccount {
+    pub fn initialize(env: Env, owner: BytesN<32>) -> Result<(), Error> {
+        if env.storage().instance().has(&DataKey::Owner) {
+            return Err(Error::AlreadyInitialized);
+        }
+        env.storage().instance().set(&DataKey::Owner, &owner);
+        Ok(())
+    }
+
+    /// Registers an agent key with its policy. Owner-only.
+    pub fn add_agent(env: Env, agent: BytesN<32>, policy: Policy) -> Result<(), Error> {
+        Self::require_owner(&env)?;
+        let key = DataKey::Agent(agent.clone());
+        if env.storage().persistent().has(&key) {
+            return Err(Error::AgentAlreadyExists);
+        }
+        env.storage().persistent().set(
+            &key,
+            &AgentState {
+                policy,
+                paused: false,
+            },
+        );
+        events::agent_added(&env, &agent);
+        Ok(())
+    }
+
+    /// Instant revocation — the key is dead on the next ledger. Owner-only.
+    pub fn remove_agent(env: Env, agent: BytesN<32>) -> Result<(), Error> {
+        Self::require_owner(&env)?;
+        let key = DataKey::Agent(agent.clone());
+        if !env.storage().persistent().has(&key) {
+            return Err(Error::AgentNotFound);
+        }
+        env.storage().persistent().remove(&key);
+        events::agent_removed(&env, &agent);
+        Ok(())
+    }
+
+    /// Replaces an agent's policy. Tightening applies immediately — there
+    /// is no delay mechanism here for an attacker to race. Owner-only.
+    pub fn update_policy(env: Env, agent: BytesN<32>, policy: Policy) -> Result<(), Error> {
+        Self::require_owner(&env)?;
+        let key = DataKey::Agent(agent.clone());
+        let mut state: AgentState = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(Error::AgentNotFound)?;
+        let old_hash = env.crypto().sha256(&policy_bytes(&env, &state.policy));
+        state.policy = policy;
+        let new_hash = env.crypto().sha256(&policy_bytes(&env, &state.policy));
+        env.storage().persistent().set(&key, &state);
+        events::policy_updated(&env, &agent, &old_hash.into(), &new_hash.into());
+        Ok(())
+    }
+
+    /// Emergency stop without deleting policy state. Owner-only.
+    pub fn pause(env: Env, agent: BytesN<32>) -> Result<(), Error> {
+        Self::set_paused(env, agent, true)
+    }
+
+    /// Lifts an emergency stop. Owner-only.
+    pub fn unpause(env: Env, agent: BytesN<32>) -> Result<(), Error> {
+        Self::set_paused(env, agent, false)
+    }
+
+    fn set_paused(env: Env, agent: BytesN<32>, paused: bool) -> Result<(), Error> {
+        Self::require_owner(&env)?;
+        let key = DataKey::Agent(agent.clone());
+        let mut state: AgentState = env
+            .storage()
+            .persistent()
+            .get(&key)
+            .ok_or(Error::AgentNotFound)?;
+        state.paused = paused;
+        env.storage().persistent().set(&key, &state);
+        if paused {
+            events::paused(&env, &agent);
+        } else {
+            events::unpaused(&env, &agent);
+        }
+        Ok(())
+    }
+
+    /// Begins owner rotation. Takes effect after the timelock via
+    /// `finalize_rotate_owner` — governance-style delay so a compromised
+    /// owner key can't be swapped out before anyone notices.
+    pub fn rotate_owner(env: Env, new_owner: BytesN<32>) -> Result<(), Error> {
+        Self::require_owner(&env)?;
+        env.storage().instance().set(
+            &DataKey::PendingOwner,
+            &PendingOwner {
+                new_owner,
+                unlock_at: env.ledger().timestamp() + ROTATION_TIMELOCK_SECONDS,
+            },
+        );
+        Ok(())
+    }
+
+    pub fn finalize_rotate_owner(env: Env) -> Result<(), Error> {
+        let pending: PendingOwner = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingOwner)
+            .ok_or(Error::NotInitialized)?;
+        if env.ledger().timestamp() < pending.unlock_at {
+            return Err(Error::RotationNotReady);
+        }
+        env.storage().instance().set(&DataKey::Owner, &pending.new_owner);
+        env.storage().instance().remove(&DataKey::PendingOwner);
+        Ok(())
+    }
+
+    pub fn get_policy(env: Env, agent: BytesN<32>) -> Option<Policy> {
+        env.storage()
+            .persistent()
+            .get::<_, AgentState>(&DataKey::Agent(agent))
+            .map(|state| state.policy)
+    }
+
+    pub fn get_budget_state(env: Env, agent: BytesN<32>) -> Vec<policy::Budget> {
+        env.storage()
+            .persistent()
+            .get::<_, AgentState>(&DataKey::Agent(agent))
+            .map(|state| state.policy.budgets)
+            .unwrap_or(Vec::new(&env))
+    }
+
+    /// Requires the account's own `__check_auth` to have accepted this
+    /// invocation under `Signature::Owner` — agent signatures fail here
+    /// because every admin function is a non-transfer context, which the
+    /// agent branch of `__check_auth` always rejects.
+    fn require_owner(env: &Env) -> Result<(), Error> {
+        if !env.storage().instance().has(&DataKey::Owner) {
+            return Err(Error::NotInitialized);
+        }
+        env.current_contract_address().require_auth();
+        Ok(())
+    }
+}
+
+#[contractimpl]
+impl CustomAccountInterface for PrutahAccount {
+    type Signature = Signature;
+    type Error = Error;
+
+    /// The enforcement point. Rejection here is a failed transaction, full
+    /// stop — not an application-layer decision that code elsewhere could
+    /// route around.
+    fn __check_auth(
+        env: Env,
+        signature_payload: Hash<32>,
+        signature: Signature,
+        auth_contexts: Vec<Context>,
+    ) -> Result<(), Error> {
+        let payload = Bytes::from_array(&env, &signature_payload.to_array());
+        match signature {
+            Signature::Owner(sig) => {
+                let owner: BytesN<32> = env
+                    .storage()
+                    .instance()
+                    .get(&DataKey::Owner)
+                    .ok_or(Error::NotInitialized)?;
+                env.crypto().ed25519_verify(&owner, &payload, &sig);
+                Ok(())
+            }
+            Signature::Agent(agent_pubkey, sig) => {
+                env.crypto().ed25519_verify(&agent_pubkey, &payload, &sig);
+
+                let key = DataKey::Agent(agent_pubkey.clone());
+                let mut state: AgentState = env
+                    .storage()
+                    .persistent()
+                    .get(&key)
+                    .ok_or(Error::AgentNotFound)?;
+
+                // An agent key can never touch its own policy, pause
+                // state, or the agent set — only contexts that resolve to
+                // a plain token transfer are evaluated below.
+                if state.paused || !state.policy.active {
+                    return Err(Error::RejectPaused);
+                }
+
+                let now = env.ledger().timestamp();
+                for ctx in auth_contexts.iter() {
+                    let (payee, asset, amount) =
+                        extract_transfer(&env, &ctx).ok_or(Error::UnsupportedContext)?;
+
+                    match policy::evaluate(&env, &state.policy, now, &payee, &asset, amount) {
+                        Ok(rolled) => {
+                            state.policy.budgets = rolled;
+                            events::spend(
+                                &env,
+                                &agent_pubkey,
+                                &payee,
+                                &asset,
+                                amount,
+                                &state.policy.budgets,
+                            );
+                        }
+                        Err(reason) => {
+                            events::reject(&env, &agent_pubkey, &payee, &asset, amount, reason);
+                            return Err(reason.into());
+                        }
+                    }
+                }
+
+                env.storage().persistent().set(&key, &state);
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A deterministic fingerprint of the fields that define spend authority.
+/// Used only to make `policy_updated` events diffable off-chain — not
+/// consumed by evaluation, so it doesn't need to cover every field.
+fn policy_bytes(env: &Env, policy: &Policy) -> soroban_sdk::Bytes {
+    let mut bytes = soroban_sdk::Bytes::new(env);
+    bytes.extend_from_array(&policy.per_tx_cap.to_be_bytes());
+    bytes.extend_from_array(&[policy.active as u8]);
+    bytes.extend_from_array(&policy.valid_until.unwrap_or(0).to_be_bytes());
+    for budget in policy.budgets.iter() {
+        bytes.extend_from_array(&budget.cap.to_be_bytes());
+    }
+    bytes
+}
+
+/// Matches a `Context` against a standard token `transfer(from, to, amount)`
+/// call. Anything else — including contract calls the agent might try to
+/// smuggle a payment through — is unsupported and fails the whole
+/// authorization, per the deny-by-default rule.
+fn extract_transfer(env: &Env, ctx: &Context) -> Option<(Address, Address, i128)> {
+    match ctx {
+        Context::Contract(c) => {
+            if c.fn_name != symbol_short!("transfer") {
+                return None;
+            }
+            let to = Address::try_from_val(env, &c.args.get(1)?).ok()?;
+            let amount = i128::try_from_val(env, &c.args.get(2)?).ok()?;
+            Some((to, c.contract.clone(), amount))
+        }
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod test;
