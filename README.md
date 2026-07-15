@@ -151,7 +151,7 @@ The rule of this repo: it is small on purpose. Every line inside `__check_auth` 
 - 🔴 **security-critical** — anything touching `__check_auth`, budget accounting, or signer classification: requires a written invariant-impact note and two reviews
 
 ```bash
-git clone <this-repo-url> Prutah--contracts && cd Prutah--contracts
+git clone https://github.com/Prutah/Prutah--contracts && cd Prutah--contracts
 cargo test                       # unit + invariant suite
 stellar contract build           # build Wasm
 ./scripts/deploy-testnet.sh      # deploy + register a demo agent
