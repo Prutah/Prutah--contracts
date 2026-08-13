@@ -287,3 +287,137 @@ mod test {
         assert_eq!(result.unwrap().get(0).unwrap().spent, 10);
     }
 }
+
+#[cfg(test)]
+mod compose_test {
+    //! Budgets compose with AND. These pin what that means when the windows
+    //! disagree with each other, which is the whole reason to stack them.
+
+    use super::*;
+    use soroban_sdk::testutils::Address as _;
+
+    fn stacked(env: &Env, asset: &Address, hourly: i128, daily: i128) -> Policy {
+        Policy {
+            budgets: Vec::from_array(
+                env,
+                [
+                    Budget::new(hourly, Window::Hourly),
+                    Budget::new(daily, Window::Daily),
+                ],
+            ),
+            allowlist: Allowlist::Any,
+            per_tx_cap: daily,
+            assets: Vec::from_array(env, [asset.clone()]),
+            valid_until: None,
+            active: true,
+        }
+    }
+
+    #[test]
+    fn the_tightest_window_binds() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let payee = Address::generate(&env);
+        let p = stacked(&env, &asset, 100, 1_000);
+
+        // The day has 1_000 of headroom and the hour has 100. 101 fails.
+        assert_eq!(
+            evaluate(&env, &p, 0, &payee, &asset, 101),
+            Err(RejectReason::OverBudget)
+        );
+        assert!(evaluate(&env, &p, 0, &payee, &asset, 100).is_ok());
+    }
+
+    #[test]
+    fn every_window_is_charged_not_just_the_binding_one() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let payee = Address::generate(&env);
+        let mut p = stacked(&env, &asset, 100, 1_000);
+
+        p.budgets = evaluate(&env, &p, 0, &payee, &asset, 100).expect("fits");
+
+        assert_eq!(p.budgets.get(0).unwrap().spent, 100);
+        assert_eq!(p.budgets.get(1).unwrap().spent, 100);
+    }
+
+    #[test]
+    fn windows_roll_independently() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let payee = Address::generate(&env);
+        let mut p = stacked(&env, &asset, 100, 300);
+
+        // Fill three hours' worth. The daily budget accumulates across them.
+        for hour in 0..3 {
+            p.budgets = evaluate(&env, &p, hour * 3_600, &payee, &asset, 100).expect("fits");
+        }
+        assert_eq!(p.budgets.get(0).unwrap().spent, 100, "hourly reset twice");
+        assert_eq!(p.budgets.get(1).unwrap().spent, 300, "daily kept counting");
+
+        // The fourth hour has a fresh hourly window but the day is spent —
+        // which is exactly what stacking is for.
+        assert_eq!(
+            evaluate(&env, &p, 3 * 3_600, &payee, &asset, 1),
+            Err(RejectReason::OverBudget)
+        );
+    }
+
+    #[test]
+    fn the_returned_order_matches_the_policy_order() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let payee = Address::generate(&env);
+        let p = stacked(&env, &asset, 100, 1_000);
+
+        // The contract writes this straight back over policy.budgets, so a
+        // reordering here would silently swap an agent's caps around.
+        let rolled = evaluate(&env, &p, 0, &payee, &asset, 10).expect("fits");
+        assert_eq!(rolled.len(), 2);
+        assert_eq!(rolled.get(0).unwrap().window, Window::Hourly);
+        assert_eq!(rolled.get(1).unwrap().window, Window::Daily);
+    }
+
+    #[test]
+    fn a_refusal_returns_nothing_to_persist() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let payee = Address::generate(&env);
+        let p = stacked(&env, &asset, 100, 1_000);
+
+        // The first budget would have fitted; the second does not. The
+        // caller gets an error and no partial charge to write back, which
+        // is what keeps a rejected payment from spending anything.
+        let mut narrow = p.clone();
+        narrow.budgets.set(
+            1,
+            Budget {
+                spent: 1_000,
+                ..Budget::new(1_000, Window::Daily)
+            },
+        );
+
+        assert_eq!(
+            evaluate(&env, &narrow, 0, &payee, &asset, 50),
+            Err(RejectReason::OverBudget)
+        );
+        assert_eq!(narrow.budgets.get(0).unwrap().spent, 0);
+    }
+
+    #[test]
+    fn no_budgets_means_no_budget_limit() {
+        let env = Env::default();
+        let asset = Address::generate(&env);
+        let payee = Address::generate(&env);
+        let mut p = stacked(&env, &asset, 1, 1);
+        p.budgets = Vec::new(&env);
+        p.per_tx_cap = 1_000;
+
+        // The per-transaction cap is still a real bound.
+        assert!(evaluate(&env, &p, 0, &payee, &asset, 1_000).is_ok());
+        assert_eq!(
+            evaluate(&env, &p, 0, &payee, &asset, 1_001),
+            Err(RejectReason::OverCap)
+        );
+    }
+}
