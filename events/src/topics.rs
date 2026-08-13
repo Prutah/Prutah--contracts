@@ -28,6 +28,14 @@ pub const AGENT_REMOVED: &str = "agent_removed";
 pub const PAUSED: &str = "paused";
 /// A stop was lifted.
 pub const UNPAUSED: &str = "unpaused";
+/// The account was initialized with its first owner.
+pub const INITIALIZED: &str = "initialized";
+/// An owner rotation was proposed and is now in its timelock.
+pub const ROTATION_STARTED: &str = "rotation_started";
+/// A pending owner rotation was withdrawn before the timelock elapsed.
+pub const ROTATION_CANCELLED: &str = "rotation_cancelled";
+/// An owner rotation completed; the account answers to a new key.
+pub const OWNER_ROTATED: &str = "owner_rotated";
 
 /// Build the second topic of an event.
 pub fn name(env: &Env, topic: &str) -> Symbol {

@@ -15,6 +15,53 @@ pub mod topics;
 use policy::{Budget, RejectReason};
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
+/// The account was initialized with its first owner.
+pub fn initialized(env: &Env, owner: &BytesN<32>) {
+    env.events().publish(
+        (topics::namespace(), topics::name(env, topics::INITIALIZED)),
+        owner.clone(),
+    );
+}
+
+/// An owner rotation was proposed. `unlock_at` is when it becomes
+/// finalizable.
+///
+/// This is the event an alerting rule should fire on. The timelock only
+/// buys time if somebody is watching, and the whole point of delaying
+/// rotation is that a legitimate owner gets a chance to notice a rotation
+/// they did not ask for.
+pub fn rotation_started(env: &Env, new_owner: &BytesN<32>, unlock_at: u64) {
+    env.events().publish(
+        (
+            topics::namespace(),
+            topics::name(env, topics::ROTATION_STARTED),
+        ),
+        (new_owner.clone(), unlock_at),
+    );
+}
+
+/// A pending rotation was withdrawn before its timelock elapsed.
+pub fn rotation_cancelled(env: &Env, new_owner: &BytesN<32>) {
+    env.events().publish(
+        (
+            topics::namespace(),
+            topics::name(env, topics::ROTATION_CANCELLED),
+        ),
+        new_owner.clone(),
+    );
+}
+
+/// A rotation completed. The account now answers to `new_owner`.
+pub fn owner_rotated(env: &Env, old_owner: &BytesN<32>, new_owner: &BytesN<32>) {
+    env.events().publish(
+        (
+            topics::namespace(),
+            topics::name(env, topics::OWNER_ROTATED),
+        ),
+        (old_owner.clone(), new_owner.clone()),
+    );
+}
+
 /// Payment authorized.
 ///
 /// Carries the budget state *after* the charge, so an indexer can show
