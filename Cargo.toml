@@ -35,7 +35,7 @@ unwrap_used = "warn"
 expect_used = "warn"
 
 [workspace.dependencies]
-soroban-sdk = "21.7.6"
+soroban-sdk = "27.0.5"
 policy = { path = "policy" }
 events = { path = "events" }
 
