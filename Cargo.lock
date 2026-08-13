@@ -973,6 +973,7 @@ dependencies = [
 name = "prutah-account"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "events",
  "policy",
  "soroban-sdk",
