@@ -18,11 +18,11 @@ mod test;
 use policy::{Budget, RejectReason};
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
-/// The account was initialized with its first owner.
-pub fn initialized(env: &Env, owner: &BytesN<32>) {
+/// The account was initialized with its first owner set.
+pub fn initialized(env: &Env, owners: &Vec<BytesN<32>>, threshold: u32) {
     env.events().publish(
         (topics::namespace(), topics::name(env, topics::INITIALIZED)),
-        owner.clone(),
+        (owners.clone(), threshold),
     );
 }
 
@@ -33,35 +33,35 @@ pub fn initialized(env: &Env, owner: &BytesN<32>) {
 /// buys time if somebody is watching, and the whole point of delaying
 /// rotation is that a legitimate owner gets a chance to notice a rotation
 /// they did not ask for.
-pub fn rotation_started(env: &Env, new_owner: &BytesN<32>, unlock_at: u64) {
+pub fn rotation_started(env: &Env, new_owners: &Vec<BytesN<32>>, threshold: u32, unlock_at: u64) {
     env.events().publish(
         (
             topics::namespace(),
             topics::name(env, topics::ROTATION_STARTED),
         ),
-        (new_owner.clone(), unlock_at),
+        (new_owners.clone(), threshold, unlock_at),
     );
 }
 
 /// A pending rotation was withdrawn before its timelock elapsed.
-pub fn rotation_cancelled(env: &Env, new_owner: &BytesN<32>) {
+pub fn rotation_cancelled(env: &Env, new_owners: &Vec<BytesN<32>>) {
     env.events().publish(
         (
             topics::namespace(),
             topics::name(env, topics::ROTATION_CANCELLED),
         ),
-        new_owner.clone(),
+        new_owners.clone(),
     );
 }
 
 /// A rotation completed. The account now answers to `new_owner`.
-pub fn owner_rotated(env: &Env, old_owner: &BytesN<32>, new_owner: &BytesN<32>) {
+pub fn owner_rotated(env: &Env, old_owners: &Vec<BytesN<32>>, new_owners: &Vec<BytesN<32>>) {
     env.events().publish(
         (
             topics::namespace(),
             topics::name(env, topics::OWNER_ROTATED),
         ),
-        (old_owner.clone(), new_owner.clone()),
+        (old_owners.clone(), new_owners.clone()),
     );
 }
 

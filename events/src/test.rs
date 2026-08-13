@@ -134,32 +134,39 @@ fn lifecycle_events_carry_the_agent_key() {
 }
 
 #[test]
-fn rotation_started_carries_the_unlock_time() {
+fn rotation_started_carries_the_threshold_and_the_unlock_time() {
     let env = Env::default();
-    let new_owner = BytesN::from_array(&env, &[8u8; 32]);
+    let new_owners = Vec::from_array(&env, [BytesN::from_array(&env, &[8u8; 32])]);
 
     let events = emitting(&env, |env| {
-        crate::rotation_started(env, &new_owner, 172_800)
+        crate::rotation_started(env, &new_owners, 1, 172_800)
     });
 
     let published = events.get(0).unwrap();
     expect_topics(&env, &published, topics::ROTATION_STARTED);
-    expect_data(&env, &published, (new_owner, 172_800u64).into_val(&env));
+    // The threshold rides along because rotating from a 2-of-3 to a 1-of-3
+    // is a loosening an alerting rule should catch, and the key list alone
+    // would not show it.
+    expect_data(
+        &env,
+        &published,
+        (new_owners, 1u32, 172_800u64).into_val(&env),
+    );
 }
 
 #[test]
-fn owner_rotated_names_both_keys() {
+fn owner_rotated_names_both_key_sets() {
     let env = Env::default();
-    let old_owner = BytesN::from_array(&env, &[1u8; 32]);
-    let new_owner = BytesN::from_array(&env, &[2u8; 32]);
+    let old_owners = Vec::from_array(&env, [BytesN::from_array(&env, &[1u8; 32])]);
+    let new_owners = Vec::from_array(&env, [BytesN::from_array(&env, &[2u8; 32])]);
 
     let events = emitting(&env, |env| {
-        crate::owner_rotated(env, &old_owner, &new_owner)
+        crate::owner_rotated(env, &old_owners, &new_owners)
     });
 
     let published = events.get(0).unwrap();
     expect_topics(&env, &published, topics::OWNER_ROTATED);
-    // Both keys, so an auditor reading the log alone can chain ownership
-    // without having to reconstruct who the previous owner was.
-    expect_data(&env, &published, (old_owner, new_owner).into_val(&env));
+    // Both sets, so an auditor reading the log alone can chain ownership
+    // without having to reconstruct who the previous owners were.
+    expect_data(&env, &published, (old_owners, new_owners).into_val(&env));
 }
