@@ -330,3 +330,86 @@ fn a_second_rotation_proposal_replaces_the_first_and_restarts_the_clock() {
         Err(Ok(Error::RotationNotReady))
     );
 }
+
+#[test]
+fn the_agent_registry_has_a_ceiling() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+
+    client.initialize(&owner_key(&env));
+    for seed in 0..32u8 {
+        client.add_agent(&agent_key(&env, seed), &open_policy(&env, &asset));
+    }
+    assert_eq!(client.agent_count(), 32);
+
+    // The index is one instance-storage entry read whole on every
+    // registration, so it cannot grow without bound.
+    assert_eq!(
+        client.try_add_agent(&agent_key(&env, 200), &open_policy(&env, &asset)),
+        Err(Ok(Error::TooManyAgents))
+    );
+}
+
+#[test]
+fn replacing_a_policy_replaces_the_accounting_with_it() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 21);
+
+    client.initialize(&owner_key(&env));
+
+    let mut spent = open_policy(&env, &asset);
+    spent.budgets.set(
+        0,
+        Budget {
+            spent: 900,
+            ..Budget::new(1_000, Window::Daily)
+        },
+    );
+    client.add_agent(&agent, &spent);
+    assert_eq!(
+        client.get_budget_state(&agent).get(0).unwrap().remaining(),
+        100
+    );
+
+    // A replacement built with Budget::new resets spend to zero and hands
+    // the agent a full window back. This is documented rather than
+    // prevented — an owner replacing a policy wholesale may well mean it —
+    // but it is the trap in docs/OPERATIONS.md, so it is pinned here.
+    client.update_policy(&agent, &open_policy(&env, &asset));
+    assert_eq!(
+        client.get_budget_state(&agent).get(0).unwrap().remaining(),
+        1_000
+    );
+}
+
+#[test]
+fn tightening_a_cap_below_what_was_spent_reads_as_no_headroom() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 22);
+
+    client.initialize(&owner_key(&env));
+
+    let mut tightened = open_policy(&env, &asset);
+    tightened.budgets.set(
+        0,
+        Budget {
+            spent: 900,
+            ..Budget::new(100, Window::Daily)
+        },
+    );
+    client.add_agent(&agent, &tightened);
+
+    // Never negative headroom that a later rollover could hand back.
+    assert_eq!(
+        client.get_budget_state(&agent).get(0).unwrap().remaining(),
+        0
+    );
+}
