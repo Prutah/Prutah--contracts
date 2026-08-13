@@ -14,8 +14,9 @@
 use policy::{Policy, RejectReason};
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
-    contract, contracterror, contractimpl, contracttype, symbol_short, Address, Bytes, BytesN,
-    Env, Hash, TryFromVal, Vec,
+    contract, contracterror, contractimpl, contracttype,
+    crypto::Hash,
+    symbol_short, Address, Bytes, BytesN, Env, TryFromVal, Vec,
 };
 
 #[contracterror]
