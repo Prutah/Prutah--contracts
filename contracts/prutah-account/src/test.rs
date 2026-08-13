@@ -9,7 +9,7 @@ use policy::{Allowlist, Budget, Policy, Window};
 use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Vec};
 
 fn setup(env: &Env) -> PrutahAccountClient {
-    let contract_id = env.register(PrutahAccount, ());
+    let contract_id = env.register_contract(None, PrutahAccount);
     PrutahAccountClient::new(env, &contract_id)
 }
 
