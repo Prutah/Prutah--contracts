@@ -19,6 +19,19 @@ pub struct Budget {
 }
 
 impl Budget {
+    /// A fresh budget with no spend recorded, anchored at `window_start`.
+    ///
+    /// Anchoring at ledger 0 is the normal case — the first payment rolls
+    /// the window forward to the current grid slot anyway.
+    pub const fn new(cap: i128, window: Window) -> Budget {
+        Budget {
+            cap,
+            window,
+            spent: 0,
+            window_start: 0,
+        }
+    }
+
     /// Roll the window forward if it has elapsed, resetting `spent`.
     /// Lazy — called at evaluation time, no keeper required.
     pub fn rolled(&self, now: u64) -> Budget {
@@ -32,5 +45,18 @@ impl Budget {
         } else {
             self.clone()
         }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn new_starts_unspent_at_ledger_zero() {
+        let budget = Budget::new(1_000, Window::Daily);
+        assert_eq!(budget.spent, 0);
+        assert_eq!(budget.window_start, 0);
+        assert_eq!(budget.cap, 1_000);
     }
 }
