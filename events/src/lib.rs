@@ -1,4 +1,18 @@
 #![no_std]
+// The workspace denies unwrap, expect, panic and loose arithmetic because
+// each is a way to write a silent wrong answer in budget accounting. In
+// tests every one of them is the point: a panic *is* the assertion.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation
+    )
+)]
 
 //! Structured events emitted by `prutah_account`. `backend` indexes these
 //! topics into the queryable audit trail — the contract emits, it never

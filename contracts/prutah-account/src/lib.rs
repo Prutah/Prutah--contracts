@@ -1,4 +1,18 @@
 #![no_std]
+// The workspace denies unwrap, expect, panic and loose arithmetic because
+// each is a way to write a silent wrong answer in budget accounting. In
+// tests every one of them is the point: a panic *is* the assertion.
+#![cfg_attr(
+    test,
+    allow(
+        clippy::unwrap_used,
+        clippy::expect_used,
+        clippy::panic,
+        clippy::indexing_slicing,
+        clippy::arithmetic_side_effects,
+        clippy::cast_possible_truncation
+    )
+)]
 
 //! `prutah_account` — the custom Soroban account contract.
 //!
@@ -135,6 +149,7 @@ pub struct PendingOwner {
 }
 
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum DataKey {
     Owner,
     PendingOwner,
@@ -159,12 +174,14 @@ pub struct OwnerSignature {
 /// The owner variant carries a list because an owner set can require
 /// several signatures. A single-key account sends a list of one.
 #[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Signature {
     Owner(Vec<OwnerSignature>),
     Agent(BytesN<32>, BytesN<64>),
 }
 
 #[contract]
+#[derive(Debug)]
 pub struct PrutahAccount;
 
 #[contractimpl]
