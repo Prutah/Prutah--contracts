@@ -10,6 +10,7 @@ mod allowlist;
 mod budget;
 mod reject;
 mod rules;
+pub mod templates;
 mod window;
 
 pub use allowlist::Allowlist;
