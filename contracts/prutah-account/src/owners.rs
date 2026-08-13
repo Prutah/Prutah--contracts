@@ -58,8 +58,9 @@ impl OwnerSet {
         // Duplicate keys would inflate the apparent size of the set, so a
         // "2 of 3" made of the same key twice would really be a 2 of 2 that
         // one person can satisfy alone.
-        for (at, key) in self.keys.iter().enumerate() {
-            if self.keys.first_index_of(key) != Some(at as u32) {
+        for at in 0..self.keys.len() {
+            let key = self.keys.get_unchecked(at);
+            if self.keys.first_index_of(key) != Some(at) {
                 return Err(Error::DuplicateOwnerKey);
             }
         }
