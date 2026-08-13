@@ -6,37 +6,13 @@
 //! pure evaluation logic over a `Policy` snapshot, kept separate from the
 //! account contract so the rules can be unit-tested without a ledger.
 
+mod budget;
 mod window;
 
+pub use budget::Budget;
 pub use window::Window;
 
 use soroban_sdk::{contracttype, Address, Env, Vec};
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Budget {
-    pub cap: i128,
-    pub window: Window,
-    pub spent: i128,
-    pub window_start: u64,
-}
-
-impl Budget {
-    /// Roll the window forward if it has elapsed, resetting `spent`.
-    /// Lazy — called at evaluation time, no keeper required.
-    pub fn rolled(&self, now: u64) -> Budget {
-        if now.saturating_sub(self.window_start) >= self.window.seconds() {
-            Budget {
-                cap: self.cap,
-                window: self.window,
-                spent: 0,
-                window_start: now,
-            }
-        } else {
-            self.clone()
-        }
-    }
-}
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
