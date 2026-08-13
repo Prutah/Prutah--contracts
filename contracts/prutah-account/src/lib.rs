@@ -115,12 +115,32 @@ pub struct PrutahAccount;
 
 #[contractimpl]
 impl PrutahAccount {
+    /// Sets the account's first owner. Callable exactly once, by anyone —
+    /// the deployer races nobody in practice, because a deploy and its
+    /// initialize go out in the same transaction.
     pub fn initialize(env: Env, owner: BytesN<32>) -> Result<(), Error> {
         if env.storage().instance().has(&DataKey::Owner) {
             return Err(Error::AlreadyInitialized);
         }
         env.storage().instance().set(&DataKey::Owner, &owner);
+        events::initialized(&env, &owner);
         Ok(())
+    }
+
+    /// The key with full authority over this account.
+    pub fn get_owner(env: Env) -> Result<BytesN<32>, Error> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Owner)
+            .ok_or(Error::NotInitialized)
+    }
+
+    /// The rotation waiting out its timelock, if any.
+    ///
+    /// Public so an operator — or an alerting rule — can see a pending
+    /// rotation without watching the event stream from genesis.
+    pub fn get_pending_owner(env: Env) -> Option<PendingOwner> {
+        env.storage().instance().get(&DataKey::PendingOwner)
     }
 
     /// Registers an agent key with its policy. Owner-only.
