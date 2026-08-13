@@ -3,3 +3,18 @@
 *.wasm
 .soroban/
 .stellar/
+
+# Cargo.lock IS checked in — the dependency tree is part of the trusted
+# computing base for __check_auth. Do not add it here.
+
+# Editors / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+
+# Local deploy state written by scripts/
+/deploy/*.json
+.env
+.env.*
+!.env.example
