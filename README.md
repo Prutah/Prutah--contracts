@@ -91,17 +91,37 @@ pub struct Policy {
 
 pub struct Budget {
     pub cap: i128,
-    pub window: Window,              // Daily | Weekly | Monthly (ledger-time based)
+    pub window: Window,              // Hourly | Daily | Weekly | Monthly (ledger-time based)
     pub spent: i128,                 // accounted on every authorized payment
     pub window_start: u64,
 }
 ```
 
+Hand-assembling that struct fails *loose* — an empty allowlist typed as
+`Any`, a budget accidentally pre-credited with spend — so `policy::templates`
+covers the shapes people actually ask for:
+
+```rust
+templates::daily(&env, &usdc, 500_0000000, 50_0000000);   // one cap, any payee
+templates::metered(&env, &usdc, 50_0000000, 500_0000000, 10_0000000);
+templates::pinned(&env, &usdc, payees, 5_000_0000000, 50_0000000);
+templates::expiring(policy, valid_until);
+templates::locked(&env);                                  // spends nothing
+```
+
+`metered` stacks an hourly cap under a daily one, because a single daily
+cap does not bound a burst: an agent that has been prompt-injected spends
+the whole day's budget in the first hour and never leaves policy. See
+`docs/POLICY.md`.
+
 Evaluation rules worth knowing:
 
 - Budgets are windows over ledger time, rolled over lazily at evaluation — no keeper bots, no cron. Multiple budgets compose with AND semantics (a payment must fit every window).
 - Allowlists match payee addresses on-chain. Domain-level allowlisting ("api.example.com") is an off-chain concept — `payer-sdk` maps domains to payee addresses before signing, but the chain enforces addresses, because that's what the chain can verify. The README of `payer-sdk` documents this split honestly; do not expect the contract to know what a URL is.
-- Deny by default. An agent with no policy, an expired policy, or a paused policy signs nothing.
+- Deny by default. An agent with no policy, an expired policy, or a paused policy signs nothing. An empty asset list permits no assets and an empty allowlist permits no payees — the one collection where empty means *permissive* is `budgets`, and that is deliberate.
+- Amounts must be positive. A zero or negative amount is refused before any other rule, because charging a negative amount would subtract from `spent` and hand back headroom the agent had already used.
+- Budget arithmetic is checked, not wrapping. Overflow is a refusal.
+- Policies are validated when the owner writes them, so a malformed one fails at registration rather than as a payment failure days later.
 
 ### 3. `events` — the audit surface
 
