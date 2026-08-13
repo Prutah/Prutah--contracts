@@ -25,7 +25,8 @@ lint: ## Run clippy the way CI runs it
 	$(CARGO) clippy --workspace --all-targets --all-features -- -D warnings
 
 .PHONY: check
-check: fmt lint test ## Everything CI checks, locally
+check: ## Everything CI checks, locally, failing fastest first
+	./scripts/check.sh
 
 .PHONY: deploy-testnet
 deploy-testnet: build ## Deploy to testnet and register a demo agent
