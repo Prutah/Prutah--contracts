@@ -443,3 +443,76 @@ fn budget_state_is_reported_as_a_payment_now_would_see_it() {
     assert_eq!(budgets.get(0).unwrap().spent, 0);
     assert_eq!(budgets.get(0).unwrap().remaining(), 1_000);
 }
+
+#[test]
+fn pausing_does_not_hand_back_a_fresh_budget() {
+    let h = Harness::new();
+    h.register(&h.policy(1_000, 1_000));
+
+    assert_eq!(h.check(&h.agent, h.transfer(1_000)), Ok(()));
+
+    // An agent that could be pause-cycled into a new window would make
+    // pause a way to spend more, not less.
+    h.client().pause(&public(&h.env, &h.agent));
+    h.client().unpause(&public(&h.env, &h.agent));
+
+    assert_eq!(
+        h.check(&h.agent, h.transfer(1)),
+        Err(Error::RejectOverBudget)
+    );
+}
+
+#[test]
+fn an_agent_with_two_assets_shares_one_budget_across_both() {
+    let h = Harness::new();
+    let eurc = Address::generate(&h.env);
+    let mut policy = h.policy(1_000, 1_000);
+    policy.assets.push_back(eurc.clone());
+    h.register(&policy);
+
+    let in_eurc = h.call(&eurc, symbol_short!("transfer"), {
+        let from: Val = h.account.into_val(&h.env);
+        let to: Val = h.payee.into_val(&h.env);
+        Vec::from_array(&h.env, [from, to, 600i128.into_val(&h.env)])
+    });
+
+    assert_eq!(h.check(&h.agent, h.transfer(600)), Ok(()));
+
+    // Budgets are per policy, not per asset. Worth knowing before writing
+    // a multi-asset policy: 1_000 does not mean 1_000 of each.
+    assert_eq!(h.check(&h.agent, in_eurc), Err(Error::RejectOverBudget));
+}
+
+#[test]
+fn two_agents_on_one_account_have_independent_budgets() {
+    let h = Harness::new();
+    h.register(&h.policy(1_000, 1_000));
+
+    let second = signing_key(42);
+    h.client()
+        .add_agent(&public(&h.env, &second), &h.policy(1_000, 1_000));
+
+    assert_eq!(h.check(&h.agent, h.transfer(1_000)), Ok(()));
+    assert_eq!(
+        h.check(&h.agent, h.transfer(1)),
+        Err(Error::RejectOverBudget)
+    );
+
+    // One agent exhausting itself must not touch another's mandate — the
+    // sharing model is one funded account, many independently scoped keys.
+    assert_eq!(h.check(&second, h.transfer(1_000)), Ok(()));
+}
+
+#[test]
+fn revoking_one_agent_leaves_the_other_alone() {
+    let h = Harness::new();
+    h.register(&h.policy(1_000, 1_000));
+
+    let second = signing_key(43);
+    h.client()
+        .add_agent(&public(&h.env, &second), &h.policy(1_000, 1_000));
+    h.client().remove_agent(&public(&h.env, &h.agent));
+
+    assert_eq!(h.check(&h.agent, h.transfer(1)), Err(Error::AgentNotFound));
+    assert_eq!(h.check(&second, h.transfer(1)), Ok(()));
+}
