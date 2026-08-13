@@ -12,6 +12,23 @@ edition = "2021"
 license = "Apache-2.0"
 repository = "https://github.com/prutah/contracts"
 
+[workspace.lints.rust]
+# Arithmetic on money is only safe if it is deliberate. These are denied at
+# the workspace level so a new crate cannot opt out by forgetting.
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+# Every one of these is a way to write a silent wrong answer in budget
+# accounting: a wrap, a truncation, or a panic where a refusal belonged.
+arithmetic_side_effects = "warn"
+cast_possible_truncation = "warn"
+cast_sign_loss = "warn"
+indexing_slicing = "warn"
+panic = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+
 [workspace.dependencies]
 soroban-sdk = "21.7.6"
 policy = { path = "policy" }
