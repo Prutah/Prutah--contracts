@@ -36,6 +36,7 @@ pub enum Error {
     RejectExpired = 13,
     RejectPaused = 14,
     RejectBadAsset = 15,
+    RejectInvalidAmount = 16,
 }
 
 impl From<RejectReason> for Error {
@@ -47,6 +48,7 @@ impl From<RejectReason> for Error {
             RejectReason::Expired => Error::RejectExpired,
             RejectReason::Paused => Error::RejectPaused,
             RejectReason::BadAsset => Error::RejectBadAsset,
+            RejectReason::InvalidAmount => Error::RejectInvalidAmount,
         }
     }
 }

@@ -34,6 +34,15 @@ pub fn evaluate(
     asset: &Address,
     amount: i128,
 ) -> Result<Vec<Budget>, RejectReason> {
+    // Checked first, because a negative amount subverts every rule below
+    // it: `amount > per_tx_cap` is trivially false, and charging it to a
+    // budget would *reduce* `spent` and hand the agent back headroom it had
+    // already used. The token contract would reject the transfer itself,
+    // but policy does not get to rely on something downstream catching it.
+    if amount <= 0 {
+        return Err(RejectReason::InvalidAmount);
+    }
+
     if !policy.active {
         return Err(RejectReason::Paused);
     }
@@ -104,6 +113,60 @@ mod test {
         let result = evaluate(&env, &p, 0, &payee, &asset, 100);
         assert!(result.is_ok());
         assert_eq!(result.unwrap().get(0).unwrap().spent, 100);
+    }
+
+    #[test]
+    fn negative_amount_cannot_refund_a_budget() {
+        let env = Env::default();
+        let payee = Address::generate(&env);
+        let asset = Address::generate(&env);
+        let mut p = policy(&env, 1_000, 500);
+        p.assets.push_back(asset.clone());
+        p.budgets.set(
+            0,
+            Budget {
+                spent: 900,
+                ..Budget::new(1_000, Window::Daily)
+            },
+        );
+
+        // Without the guard this would charge -400 and leave the agent with
+        // 500 of headroom it had already spent.
+        assert_eq!(
+            evaluate(&env, &p, 0, &payee, &asset, -400),
+            Err(RejectReason::InvalidAmount)
+        );
+    }
+
+    #[test]
+    fn zero_amount_rejects() {
+        let env = Env::default();
+        let payee = Address::generate(&env);
+        let asset = Address::generate(&env);
+        let mut p = policy(&env, 1_000, 500);
+        p.assets.push_back(asset.clone());
+
+        assert_eq!(
+            evaluate(&env, &p, 0, &payee, &asset, 0),
+            Err(RejectReason::InvalidAmount)
+        );
+    }
+
+    #[test]
+    fn amount_is_checked_before_every_other_rule() {
+        let env = Env::default();
+        let payee = Address::generate(&env);
+        let asset = Address::generate(&env);
+        // Paused, expired, wrong asset — and still InvalidAmount, because a
+        // nonsense amount is the most specific thing to tell the caller.
+        let mut p = policy(&env, 1_000, 500);
+        p.active = false;
+        p.valid_until = Some(0);
+
+        assert_eq!(
+            evaluate(&env, &p, 100, &payee, &asset, -1),
+            Err(RejectReason::InvalidAmount)
+        );
     }
 
     #[test]

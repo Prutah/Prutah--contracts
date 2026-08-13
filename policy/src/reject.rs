@@ -24,6 +24,8 @@ pub enum RejectReason {
     Paused,
     /// The token is not one this agent may spend.
     BadAsset,
+    /// The amount is not a positive number.
+    InvalidAmount,
 }
 
 impl RejectReason {
@@ -51,6 +53,7 @@ mod test {
             RejectReason::Expired,
             RejectReason::Paused,
             RejectReason::BadAsset,
+            RejectReason::InvalidAmount,
         ] {
             assert!(!reason.is_transient(), "{reason:?} should need the owner");
         }
