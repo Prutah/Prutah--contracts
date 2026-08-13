@@ -71,6 +71,23 @@ impl Budget {
             self.clone()
         }
     }
+
+    /// Roll the window to `now` and charge `amount` against it, returning
+    /// the budget to persist — or `None` if the payment does not fit.
+    ///
+    /// The addition is checked, not wrapping. `spent + amount` is attacker-
+    /// influenced on both sides: an owner can set a cap near `i128::MAX` and
+    /// an agent chooses the amount, so an overflow that wrapped `spent`
+    /// negative would refill the budget instead of exhausting it. Overflow
+    /// is a refusal, in keeping with deny by default.
+    pub fn try_spend(&self, now: u64, amount: i128) -> Option<Budget> {
+        let rolled = self.rolled(now);
+        let spent = rolled.spent.checked_add(amount)?;
+        if spent > rolled.cap {
+            return None;
+        }
+        Some(Budget { spent, ..rolled })
+    }
 }
 
 #[cfg(test)]
@@ -147,6 +164,50 @@ mod test {
         let rolled = budget.rolled(day * 365 + 17);
         assert_eq!(rolled.window_start, day * 365);
         assert_eq!(rolled.spent, 0);
+    }
+
+    #[test]
+    fn try_spend_charges_the_rolled_window() {
+        let day = Window::Daily.seconds();
+        let budget = Budget {
+            spent: 900,
+            ..Budget::new(1_000, Window::Daily)
+        };
+
+        // Same window: 200 does not fit in the 100 that is left.
+        assert_eq!(budget.try_spend(day - 1, 200), None);
+
+        // Next window: it fits, and the charge lands on a reset counter.
+        let charged = budget.try_spend(day, 200).expect("fits after rollover");
+        assert_eq!(charged.spent, 200);
+        assert_eq!(charged.window_start, day);
+    }
+
+    #[test]
+    fn try_spend_allows_exactly_the_remaining_headroom() {
+        let budget = Budget {
+            spent: 900,
+            ..Budget::new(1_000, Window::Daily)
+        };
+        let charged = budget.try_spend(0, 100).expect("exact fit is allowed");
+        assert_eq!(charged.spent, 1_000);
+        assert!(charged.is_exhausted());
+
+        // One more unit does not.
+        assert_eq!(charged.try_spend(0, 1), None);
+    }
+
+    #[test]
+    fn try_spend_refuses_instead_of_overflowing() {
+        // A cap near i128::MAX is legal configuration. If the accounting
+        // wrapped, `spent` would go negative and the budget would refill.
+        let budget = Budget {
+            spent: i128::MAX - 1,
+            ..Budget::new(i128::MAX, Window::Daily)
+        };
+
+        assert_eq!(budget.try_spend(0, 10), None);
+        assert_eq!(budget.try_spend(0, i128::MAX), None);
     }
 
     #[test]
