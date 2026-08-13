@@ -32,6 +32,7 @@ pub enum Error {
     RotationNotReady = 7,
     TooManyAgents = 8,
     NoPendingRotation = 9,
+    NoContexts = 17,
     RejectOverBudget = 10,
     RejectNotAllowlisted = 11,
     RejectOverCap = 12,
@@ -441,28 +442,42 @@ impl CustomAccountInterface for PrutahAccount {
                     .get(&key)
                     .ok_or(Error::AgentNotFound)?;
 
-                // An agent key can never touch its own policy, pause
-                // state, or the agent set — only contexts that resolve to
-                // a plain token transfer are evaluated below.
-                if state.paused || !state.policy.active {
-                    return Err(Error::RejectPaused);
+                // A signature that authorizes nothing is refused rather
+                // than trivially accepted. The loop below would return Ok
+                // over an empty list, and "this key signed, but for no
+                // stated purpose" is not something to wave through at the
+                // enforcement point.
+                if auth_contexts.is_empty() {
+                    return Err(Error::NoContexts);
                 }
+
+                // Pause is folded into the policy for evaluation rather
+                // than short-circuiting above it. Refusing early skipped
+                // the reject event, so a paused agent's attempts left no
+                // trace — exactly the attempts an operator most wants to
+                // see in the audit trail.
+                //
+                // Only `budgets` is carried back to `state`; the masked
+                // `active` flag must never be persisted, or pausing an
+                // agent once would deactivate its policy for good.
+                let mut effective = state.policy.clone();
+                effective.active = effective.active && !state.paused;
 
                 let now = env.ledger().timestamp();
                 for ctx in auth_contexts.iter() {
                     let (payee, asset, amount) =
                         extract_transfer(&env, &ctx).ok_or(Error::UnsupportedContext)?;
 
-                    match policy::evaluate(&env, &state.policy, now, &payee, &asset, amount) {
+                    match policy::evaluate(&env, &effective, now, &payee, &asset, amount) {
                         Ok(rolled) => {
-                            state.policy.budgets = rolled;
+                            effective.budgets = rolled;
                             events::spend(
                                 &env,
                                 &agent_pubkey,
                                 &payee,
                                 &asset,
                                 amount,
-                                &state.policy.budgets,
+                                &effective.budgets,
                             );
                         }
                         Err(reason) => {
@@ -472,6 +487,7 @@ impl CustomAccountInterface for PrutahAccount {
                     }
                 }
 
+                state.policy.budgets = effective.budgets;
                 env.storage().persistent().set(&key, &state);
                 // A spending agent keeps its own entry alive. Without this
                 // a busy agent could still lapse, and a lapsed entry is
