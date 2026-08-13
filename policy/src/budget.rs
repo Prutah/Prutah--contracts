@@ -32,6 +32,22 @@ impl Budget {
         }
     }
 
+    /// Headroom left in the current window, floored at zero.
+    ///
+    /// This is a view over the budget *as stored*; it does not roll the
+    /// window. Call `rolled(now).remaining()` for the headroom a payment at
+    /// `now` would actually see — the two differ across a boundary, which
+    /// is exactly the gap that makes an off-chain pre-check disagree with
+    /// the chain.
+    pub fn remaining(&self) -> i128 {
+        self.cap.saturating_sub(self.spent).max(0)
+    }
+
+    /// True when the current window has no headroom left.
+    pub fn is_exhausted(&self) -> bool {
+        self.remaining() == 0
+    }
+
     /// Roll the window forward if it has elapsed, resetting `spent`.
     /// Lazy — called at evaluation time, no keeper required.
     ///
@@ -67,6 +83,29 @@ mod test {
         assert_eq!(budget.spent, 0);
         assert_eq!(budget.window_start, 0);
         assert_eq!(budget.cap, 1_000);
+    }
+
+    #[test]
+    fn remaining_is_cap_minus_spent() {
+        let budget = Budget {
+            spent: 250,
+            ..Budget::new(1_000, Window::Daily)
+        };
+        assert_eq!(budget.remaining(), 750);
+        assert!(!budget.is_exhausted());
+    }
+
+    #[test]
+    fn remaining_floors_at_zero_when_a_cap_is_tightened_below_spend() {
+        // An owner can tighten a cap mid-window to below what the agent has
+        // already spent. That must read as "no headroom", never as negative
+        // headroom that could later be added back.
+        let budget = Budget {
+            spent: 900,
+            ..Budget::new(100, Window::Daily)
+        };
+        assert_eq!(budget.remaining(), 0);
+        assert!(budget.is_exhausted());
     }
 
     #[test]
