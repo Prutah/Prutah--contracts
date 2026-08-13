@@ -9,8 +9,13 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.97"
 license = "Apache-2.0"
-repository = "https://github.com/prutah/contracts"
+repository = "https://github.com/Prutah/Prutah--contracts"
+homepage = "https://github.com/Prutah/Prutah--contracts"
+authors = ["Prutah contributors"]
+keywords = ["soroban", "stellar", "smart-account", "x402", "agent-payments"]
+categories = ["cryptography::cryptocurrencies"]
 
 [workspace.lints.rust]
 # Arithmetic on money is only safe if it is deliberate. These are denied at
