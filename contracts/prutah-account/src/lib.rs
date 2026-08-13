@@ -31,6 +31,7 @@ pub enum Error {
     UnsupportedContext = 6,
     RotationNotReady = 7,
     TooManyAgents = 8,
+    NoPendingRotation = 9,
     RejectOverBudget = 10,
     RejectNotAllowlisted = 11,
     RejectOverCap = 12,
@@ -278,29 +279,67 @@ impl PrutahAccount {
     /// owner key can't be swapped out before anyone notices.
     pub fn rotate_owner(env: Env, new_owner: BytesN<32>) -> Result<(), Error> {
         Self::require_owner(&env)?;
+        let unlock_at = env
+            .ledger()
+            .timestamp()
+            .saturating_add(ROTATION_TIMELOCK_SECONDS);
         env.storage().instance().set(
             &DataKey::PendingOwner,
             &PendingOwner {
-                new_owner,
-                unlock_at: env.ledger().timestamp() + ROTATION_TIMELOCK_SECONDS,
+                new_owner: new_owner.clone(),
+                unlock_at,
             },
         );
+        Self::extend_instance_ttl(&env);
+        events::rotation_started(&env, &new_owner, unlock_at);
         Ok(())
     }
 
+    /// Withdraws a pending rotation. Owner-only.
+    ///
+    /// This is what the timelock is *for*. Seeing a `rotation_started` you
+    /// did not initiate means the owner key is compromised; cancelling buys
+    /// no safety on its own, since the attacker can propose again, but it
+    /// holds the account still while you move funds out or rotate to a key
+    /// they do not have.
+    pub fn cancel_rotate_owner(env: Env) -> Result<(), Error> {
+        Self::require_owner(&env)?;
+        let pending: PendingOwner = env
+            .storage()
+            .instance()
+            .get(&DataKey::PendingOwner)
+            .ok_or(Error::NoPendingRotation)?;
+        env.storage().instance().remove(&DataKey::PendingOwner);
+        Self::extend_instance_ttl(&env);
+        events::rotation_cancelled(&env, &pending.new_owner);
+        Ok(())
+    }
+
+    /// Completes a rotation whose timelock has elapsed.
+    ///
+    /// Deliberately callable by anyone: the rotation was already authorized
+    /// by the owner and has served its delay, so gating this on a signature
+    /// would only add a way for the handover to get stuck.
     pub fn finalize_rotate_owner(env: Env) -> Result<(), Error> {
         let pending: PendingOwner = env
             .storage()
             .instance()
             .get(&DataKey::PendingOwner)
-            .ok_or(Error::NotInitialized)?;
+            .ok_or(Error::NoPendingRotation)?;
         if env.ledger().timestamp() < pending.unlock_at {
             return Err(Error::RotationNotReady);
         }
+        let old_owner: BytesN<32> = env
+            .storage()
+            .instance()
+            .get(&DataKey::Owner)
+            .ok_or(Error::NotInitialized)?;
         env.storage()
             .instance()
             .set(&DataKey::Owner, &pending.new_owner);
         env.storage().instance().remove(&DataKey::PendingOwner);
+        Self::extend_instance_ttl(&env);
+        events::owner_rotated(&env, &old_owner, &pending.new_owner);
         Ok(())
     }
 
