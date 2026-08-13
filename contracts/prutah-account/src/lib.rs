@@ -434,69 +434,82 @@ impl CustomAccountInterface for PrutahAccount {
             }
             Signature::Agent(agent_pubkey, sig) => {
                 env.crypto().ed25519_verify(&agent_pubkey, &payload, &sig);
-
-                let key = DataKey::Agent(agent_pubkey.clone());
-                let mut state: AgentState = env
-                    .storage()
-                    .persistent()
-                    .get(&key)
-                    .ok_or(Error::AgentNotFound)?;
-
-                // A signature that authorizes nothing is refused rather
-                // than trivially accepted. The loop below would return Ok
-                // over an empty list, and "this key signed, but for no
-                // stated purpose" is not something to wave through at the
-                // enforcement point.
-                if auth_contexts.is_empty() {
-                    return Err(Error::NoContexts);
-                }
-
-                // Pause is folded into the policy for evaluation rather
-                // than short-circuiting above it. Refusing early skipped
-                // the reject event, so a paused agent's attempts left no
-                // trace — exactly the attempts an operator most wants to
-                // see in the audit trail.
-                //
-                // Only `budgets` is carried back to `state`; the masked
-                // `active` flag must never be persisted, or pausing an
-                // agent once would deactivate its policy for good.
-                let mut effective = state.policy.clone();
-                effective.active = effective.active && !state.paused;
-
-                let now = env.ledger().timestamp();
-                for ctx in auth_contexts.iter() {
-                    let (payee, asset, amount) =
-                        extract_transfer(&env, &ctx).ok_or(Error::UnsupportedContext)?;
-
-                    match policy::evaluate(&env, &effective, now, &payee, &asset, amount) {
-                        Ok(rolled) => {
-                            effective.budgets = rolled;
-                            events::spend(
-                                &env,
-                                &agent_pubkey,
-                                &payee,
-                                &asset,
-                                amount,
-                                &effective.budgets,
-                            );
-                        }
-                        Err(reason) => {
-                            events::reject(&env, &agent_pubkey, &payee, &asset, amount, reason);
-                            return Err(reason.into());
-                        }
-                    }
-                }
-
-                state.policy.budgets = effective.budgets;
-                env.storage().persistent().set(&key, &state);
-                // A spending agent keeps its own entry alive. Without this
-                // a busy agent could still lapse, and a lapsed entry is
-                // indistinguishable from a revoked one.
-                Self::extend_agent_ttl(&env, &key);
-                Ok(())
+                authorize_transfers(&env, &agent_pubkey, &auth_contexts)
             }
         }
     }
+}
+
+/// The agent half of `__check_auth`, with the signature already verified.
+///
+/// Split out so the invariant suite can drive it directly: the host refuses
+/// direct calls to `__check_auth`, and going through a real signed auth
+/// entry for every case would test the SDK's auth plumbing rather than
+/// these rules. The end-to-end path is covered separately.
+fn authorize_transfers(
+    env: &Env,
+    agent_pubkey: &BytesN<32>,
+    auth_contexts: &Vec<Context>,
+) -> Result<(), Error> {
+    let key = DataKey::Agent(agent_pubkey.clone());
+    let mut state: AgentState = env
+        .storage()
+        .persistent()
+        .get(&key)
+        .ok_or(Error::AgentNotFound)?;
+
+    // A signature that authorizes nothing is refused rather than trivially
+    // accepted. The loop below would return Ok over an empty list, and
+    // "this key signed, but for no stated purpose" is not something to wave
+    // through at the enforcement point.
+    if auth_contexts.is_empty() {
+        return Err(Error::NoContexts);
+    }
+
+    // Pause is folded into the policy for evaluation rather than
+    // short-circuiting above it. Refusing early skipped the reject event, so
+    // a paused agent's attempts left no trace — exactly the attempts an
+    // operator most wants in the audit trail.
+    //
+    // Only `budgets` is carried back to `state`; the masked `active` flag
+    // must never be persisted, or pausing an agent once would deactivate its
+    // policy for good.
+    let mut effective = state.policy.clone();
+    effective.active = effective.active && !state.paused;
+
+    let now = env.ledger().timestamp();
+    for ctx in auth_contexts.iter() {
+        let (payee, asset, amount) =
+            extract_transfer(env, &ctx).ok_or(Error::UnsupportedContext)?;
+
+        match policy::evaluate(env, &effective, now, &payee, &asset, amount) {
+            Ok(rolled) => {
+                effective.budgets = rolled;
+                events::spend(
+                    env,
+                    agent_pubkey,
+                    &payee,
+                    &asset,
+                    amount,
+                    &effective.budgets,
+                );
+            }
+            Err(reason) => {
+                events::reject(env, agent_pubkey, &payee, &asset, amount, reason);
+                return Err(reason.into());
+            }
+        }
+    }
+
+    state.policy.budgets = effective.budgets;
+    env.storage().persistent().set(&key, &state);
+    // A spending agent keeps its own entry alive. Without this a busy agent
+    // could still lapse, and a lapsed entry is indistinguishable from a
+    // revoked one.
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, AGENT_TTL_THRESHOLD, AGENT_TTL);
+    Ok(())
 }
 
 /// A deterministic fingerprint of the fields that define spend authority.
@@ -546,5 +559,7 @@ fn extract_transfer(env: &Env, ctx: &Context) -> Option<(Address, Address, i128)
     }
 }
 
+#[cfg(test)]
+mod auth_test;
 #[cfg(test)]
 mod test;
