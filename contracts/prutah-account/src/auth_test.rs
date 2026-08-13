@@ -27,7 +27,6 @@ const AGENT_SEED: u8 = 2;
 struct Harness {
     env: Env,
     account: Address,
-    owner: SigningKey,
     agent: SigningKey,
     asset: Address,
     payee: Address,
@@ -58,7 +57,6 @@ impl Harness {
             payee: Address::generate(&env),
             env,
             account,
-            owner,
             agent,
         }
     }
