@@ -20,7 +20,7 @@ events = { workspace = true }
 soroban-sdk = { workspace = true, features = ["testutils"] }
 # Real keys for the __check_auth suite: mock_all_auths cannot exercise the
 # one function this repo exists for.
-ed25519-dalek = "2.1.1"
+ed25519-dalek = "3.0.0"
 
 
 [features]
