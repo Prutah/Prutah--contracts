@@ -1,0 +1,25 @@
+version: 2
+updates:
+  # Dependency bumps here change the trusted computing base of
+  # __check_auth, so they are grouped into one reviewable PR a week rather
+  # than trickling in one crate at a time.
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    labels:
+      - dependencies
+      - security-critical
+    groups:
+      soroban:
+        patterns:
+          - soroban-*
+          - stellar-*
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    labels:
+      - dependencies
