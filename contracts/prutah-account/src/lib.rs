@@ -514,13 +514,28 @@ fn policy_bytes(env: &Env, policy: &Policy) -> soroban_sdk::Bytes {
 }
 
 /// Matches a `Context` against a standard token `transfer(from, to, amount)`
-/// call. Anything else — including contract calls the agent might try to
-/// smuggle a payment through — is unsupported and fails the whole
-/// authorization, per the deny-by-default rule.
+/// call, returning `(payee, asset, amount)`.
+///
+/// Everything else returns `None` and fails the whole authorization. That
+/// includes the two calls an agent would reach for to get around policy:
+///
+/// - `approve(from, spender, amount, expiration_ledger)` would hand a third
+///   party a standing allowance that no later payment ever runs past
+///   `policy::evaluate`. One approve would convert a budgeted agent into an
+///   unbudgeted one.
+/// - `transfer_from(spender, from, to, amount)` moves value with the payee
+///   and amount at different argument positions, so reading slots 1 and 2
+///   would charge the wrong payee for the wrong number.
+///
+/// Neither is special-cased; both fall out of matching only `transfer` with
+/// exactly its three arguments. The argument count is checked because
+/// `fn_name` alone does not pin a signature — any contract may expose a
+/// function called `transfer` taking whatever it likes, and this runs
+/// against whatever contract the agent names.
 fn extract_transfer(env: &Env, ctx: &Context) -> Option<(Address, Address, i128)> {
     match ctx {
         Context::Contract(c) => {
-            if c.fn_name != symbol_short!("transfer") {
+            if c.fn_name != symbol_short!("transfer") || c.args.len() != 3 {
                 return None;
             }
             let to = Address::try_from_val(env, &c.args.get(1)?).ok()?;
