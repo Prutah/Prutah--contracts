@@ -26,6 +26,12 @@ pub enum RejectReason {
     BadAsset,
     /// The amount is not a positive number.
     InvalidAmount,
+    /// No policy is registered for this key.
+    ///
+    /// `evaluate` never returns this — it is handed a policy — but the
+    /// contract's `can_spend` view does, so that "I have never heard of this
+    /// agent" cannot be mistaken for "this payment is fine".
+    NotRegistered,
 }
 
 impl RejectReason {
@@ -54,6 +60,7 @@ mod test {
             RejectReason::Paused,
             RejectReason::BadAsset,
             RejectReason::InvalidAmount,
+            RejectReason::NotRegistered,
         ] {
             assert!(!reason.is_transient(), "{reason:?} should need the owner");
         }
