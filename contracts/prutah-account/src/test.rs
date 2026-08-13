@@ -6,7 +6,17 @@
 
 use crate::{Error, PrutahAccount, PrutahAccountClient};
 use policy::{Allowlist, Budget, Policy, Window};
-use soroban_sdk::{testutils::Address as _, Address, BytesN, Env, Vec};
+use soroban_sdk::{
+    testutils::{Address as _, Ledger},
+    Address, BytesN, Env, Vec,
+};
+
+/// Matches ROTATION_TIMELOCK_SECONDS in the contract.
+const TIMELOCK: u64 = 48 * 60 * 60;
+
+fn at(env: &Env, timestamp: u64) {
+    env.ledger().with_mut(|ledger| ledger.timestamp = timestamp);
+}
 
 fn setup(env: &Env) -> PrutahAccountClient<'_> {
     let contract_id = env.register_contract(None, PrutahAccount);
@@ -205,4 +215,100 @@ fn update_policy_replaces_budgets() {
     client.update_policy(&agent, &tightened);
 
     assert_eq!(client.get_policy(&agent).unwrap().per_tx_cap, 10);
+}
+
+#[test]
+fn rotation_does_not_take_effect_before_its_timelock() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let old_owner = owner_key(&env);
+    let new_owner = BytesN::from_array(&env, &[42u8; 32]);
+
+    client.initialize(&old_owner);
+    at(&env, 1_000);
+    client.rotate_owner(&new_owner);
+
+    // Pending, visible, and not yet in force.
+    let pending = client.get_pending_owner().expect("rotation is pending");
+    assert_eq!(pending.new_owner, new_owner);
+    assert_eq!(pending.unlock_at, 1_000 + TIMELOCK);
+    assert_eq!(client.get_owner(), old_owner);
+
+    // One second short.
+    at(&env, 1_000 + TIMELOCK - 1);
+    assert_eq!(
+        client.try_finalize_rotate_owner(),
+        Err(Ok(Error::RotationNotReady))
+    );
+    assert_eq!(client.get_owner(), old_owner);
+
+    // Exactly at the unlock time it goes through.
+    at(&env, 1_000 + TIMELOCK);
+    client.finalize_rotate_owner();
+    assert_eq!(client.get_owner(), new_owner);
+    assert_eq!(client.get_pending_owner(), None);
+}
+
+#[test]
+fn cancelling_a_rotation_leaves_the_owner_alone() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let old_owner = owner_key(&env);
+
+    client.initialize(&old_owner);
+    client.rotate_owner(&BytesN::from_array(&env, &[42u8; 32]));
+    client.cancel_rotate_owner();
+
+    assert_eq!(client.get_pending_owner(), None);
+    assert_eq!(client.get_owner(), old_owner);
+
+    // And the cancelled rotation cannot be finalized afterwards.
+    at(&env, TIMELOCK * 10);
+    assert_eq!(
+        client.try_finalize_rotate_owner(),
+        Err(Ok(Error::NoPendingRotation))
+    );
+    assert_eq!(client.get_owner(), old_owner);
+}
+
+#[test]
+fn cancelling_with_nothing_pending_is_an_error_not_a_no_op() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    client.initialize(&owner_key(&env));
+
+    assert_eq!(
+        client.try_cancel_rotate_owner(),
+        Err(Ok(Error::NoPendingRotation))
+    );
+}
+
+#[test]
+fn a_second_rotation_proposal_replaces_the_first_and_restarts_the_clock() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let first = BytesN::from_array(&env, &[1u8; 32]);
+    let second = BytesN::from_array(&env, &[2u8; 32]);
+
+    client.initialize(&owner_key(&env));
+    at(&env, 100);
+    client.rotate_owner(&first);
+
+    at(&env, 200);
+    client.rotate_owner(&second);
+
+    let pending = client.get_pending_owner().unwrap();
+    assert_eq!(pending.new_owner, second);
+    assert_eq!(pending.unlock_at, 200 + TIMELOCK);
+
+    // The first proposal's deadline no longer buys anything.
+    at(&env, 100 + TIMELOCK);
+    assert_eq!(
+        client.try_finalize_rotate_owner(),
+        Err(Ok(Error::RotationNotReady))
+    );
 }

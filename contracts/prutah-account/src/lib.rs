@@ -110,14 +110,14 @@ const AGENT_TTL_THRESHOLD: u32 = AGENT_TTL - 30 * DAY_IN_LEDGERS;
 const MAX_AGENTS: u32 = 32;
 
 #[contracttype]
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AgentState {
     pub policy: Policy,
     pub paused: bool,
 }
 
 #[contracttype]
-#[derive(Clone)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingOwner {
     pub new_owner: BytesN<32>,
     pub unlock_at: u64,
