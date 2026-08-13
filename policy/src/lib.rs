@@ -6,26 +6,11 @@
 //! pure evaluation logic over a `Policy` snapshot, kept separate from the
 //! account contract so the rules can be unit-tested without a ledger.
 
+mod window;
+
+pub use window::Window;
+
 use soroban_sdk::{contracttype, Address, Env, Vec};
-
-#[contracttype]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Window {
-    Daily,
-    Weekly,
-    Monthly,
-}
-
-impl Window {
-    /// Window length in ledger seconds.
-    pub fn seconds(&self) -> u64 {
-        match self {
-            Window::Daily => 24 * 60 * 60,
-            Window::Weekly => 7 * 24 * 60 * 60,
-            Window::Monthly => 30 * 24 * 60 * 60,
-        }
-    }
-}
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
