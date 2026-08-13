@@ -8,10 +8,12 @@
 
 mod allowlist;
 mod budget;
+mod reject;
 mod window;
 
 pub use allowlist::Allowlist;
 pub use budget::Budget;
+pub use reject::RejectReason;
 pub use window::Window;
 
 use soroban_sdk::{contracttype, Address, Env, Vec};
@@ -25,18 +27,6 @@ pub struct Policy {
     pub assets: Vec<Address>,
     pub valid_until: Option<u64>,
     pub active: bool,
-}
-
-/// Typed reasons a payment can be refused — mirrored by `events::reject`.
-#[contracttype]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RejectReason {
-    OverBudget,
-    NotAllowlisted,
-    OverCap,
-    Expired,
-    Paused,
-    BadAsset,
 }
 
 /// Evaluate whether `amount` of `asset` paid to `payee` is authorized under
