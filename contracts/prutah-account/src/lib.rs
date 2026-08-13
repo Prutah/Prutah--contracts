@@ -130,7 +130,7 @@ pub struct AgentState {
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PendingOwner {
-    pub new_owner: BytesN<32>,
+    pub new_owners: OwnerSet,
     pub unlock_at: u64,
 }
 
@@ -145,11 +145,22 @@ pub enum DataKey {
     Agent(BytesN<32>),
 }
 
+/// One owner's contribution to an administrative signature.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct OwnerSignature {
+    pub key: BytesN<32>,
+    pub signature: BytesN<64>,
+}
+
 /// The signature payload `__check_auth` receives: which key class signed,
 /// and its raw ed25519 signature over the transaction hash.
+///
+/// The owner variant carries a list because an owner set can require
+/// several signatures. A single-key account sends a list of one.
 #[contracttype]
 pub enum Signature {
-    Owner(BytesN<64>),
+    Owner(Vec<OwnerSignature>),
     Agent(BytesN<32>, BytesN<64>),
 }
 
@@ -162,16 +173,33 @@ impl PrutahAccount {
     /// the deployer races nobody in practice, because a deploy and its
     /// initialize go out in the same transaction.
     pub fn initialize(env: Env, owner: BytesN<32>) -> Result<(), Error> {
+        let owners = OwnerSet::single(&env, owner);
+        Self::initialize_multisig(env, owners.keys, owners.threshold)
+    }
+
+    /// Sets the account's owner set. Callable exactly once.
+    ///
+    /// `threshold` of `keys.len()` is unanimity; 1 is any-of. Neither is
+    /// recommended above about five keys — every signature is verified
+    /// inside `__check_auth` on every administrative call.
+    pub fn initialize_multisig(
+        env: Env,
+        keys: Vec<BytesN<32>>,
+        threshold: u32,
+    ) -> Result<(), Error> {
         if env.storage().instance().has(&DataKey::Owner) {
             return Err(Error::AlreadyInitialized);
         }
-        env.storage().instance().set(&DataKey::Owner, &owner);
-        events::initialized(&env, &owner);
+        let owners = OwnerSet { keys, threshold };
+        owners.validate()?;
+        env.storage().instance().set(&DataKey::Owner, &owners);
+        events::initialized(&env, &owners.keys, owners.threshold);
         Ok(())
     }
 
-    /// The key with full authority over this account.
-    pub fn get_owner(env: Env) -> Result<BytesN<32>, Error> {
+    /// The keys with full authority over this account, and how many of them
+    /// have to sign.
+    pub fn get_owners(env: Env) -> Result<OwnerSet, Error> {
         env.storage()
             .instance()
             .get(&DataKey::Owner)
@@ -289,7 +317,17 @@ impl PrutahAccount {
     /// `finalize_rotate_owner` — governance-style delay so a compromised
     /// owner key can't be swapped out before anyone notices.
     pub fn rotate_owner(env: Env, new_owner: BytesN<32>) -> Result<(), Error> {
+        let owners = OwnerSet::single(&env, new_owner);
+        Self::rotate_owners(env, owners.keys, owners.threshold)
+    }
+
+    /// Begins rotation to a whole new owner set — including changing the
+    /// threshold of the existing keys. Owner-only, timelocked.
+    pub fn rotate_owners(env: Env, keys: Vec<BytesN<32>>, threshold: u32) -> Result<(), Error> {
         Self::require_owner(&env)?;
+        let new_owners = OwnerSet { keys, threshold };
+        new_owners.validate()?;
+
         let unlock_at = env
             .ledger()
             .timestamp()
@@ -297,12 +335,12 @@ impl PrutahAccount {
         env.storage().instance().set(
             &DataKey::PendingOwner,
             &PendingOwner {
-                new_owner: new_owner.clone(),
+                new_owners: new_owners.clone(),
                 unlock_at,
             },
         );
         Self::extend_instance_ttl(&env);
-        events::rotation_started(&env, &new_owner, unlock_at);
+        events::rotation_started(&env, &new_owners.keys, new_owners.threshold, unlock_at);
         Ok(())
     }
 
@@ -322,7 +360,7 @@ impl PrutahAccount {
             .ok_or(Error::NoPendingRotation)?;
         env.storage().instance().remove(&DataKey::PendingOwner);
         Self::extend_instance_ttl(&env);
-        events::rotation_cancelled(&env, &pending.new_owner);
+        events::rotation_cancelled(&env, &pending.new_owners.keys);
         Ok(())
     }
 
@@ -340,17 +378,17 @@ impl PrutahAccount {
         if env.ledger().timestamp() < pending.unlock_at {
             return Err(Error::RotationNotReady);
         }
-        let old_owner: BytesN<32> = env
+        let old_owners: OwnerSet = env
             .storage()
             .instance()
             .get(&DataKey::Owner)
             .ok_or(Error::NotInitialized)?;
         env.storage()
             .instance()
-            .set(&DataKey::Owner, &pending.new_owner);
+            .set(&DataKey::Owner, &pending.new_owners);
         env.storage().instance().remove(&DataKey::PendingOwner);
         Self::extend_instance_ttl(&env);
-        events::owner_rotated(&env, &old_owner, &pending.new_owner);
+        events::owner_rotated(&env, &old_owners.keys, &pending.new_owners.keys);
         Ok(())
     }
 
@@ -486,15 +524,7 @@ impl CustomAccountInterface for PrutahAccount {
     ) -> Result<(), Error> {
         let payload = Bytes::from_array(&env, &signature_payload.to_array());
         match signature {
-            Signature::Owner(sig) => {
-                let owner: BytesN<32> = env
-                    .storage()
-                    .instance()
-                    .get(&DataKey::Owner)
-                    .ok_or(Error::NotInitialized)?;
-                env.crypto().ed25519_verify(&owner, &payload, &sig);
-                Ok(())
-            }
+            Signature::Owner(signatures) => verify_owner_signatures(&env, &payload, &signatures),
             Signature::Agent(agent_pubkey, sig) => {
                 env.crypto().ed25519_verify(&agent_pubkey, &payload, &sig);
                 authorize_transfers(&env, &agent_pubkey, &auth_contexts)
@@ -572,6 +602,48 @@ fn authorize_transfers(
     env.storage()
         .persistent()
         .extend_ttl(&key, AGENT_TTL_THRESHOLD, AGENT_TTL);
+    Ok(())
+}
+
+/// Verify that enough distinct owner keys signed `payload`.
+///
+/// Two properties do the work here. Every signing key must be in the owner
+/// set, so an unknown key cannot pad the count. And no key may appear
+/// twice: without that check one owner could satisfy a threshold of two by
+/// signing the same payload twice, which turns every multisig account back
+/// into a single-key account without anyone noticing.
+///
+/// A bad signature panics out of `ed25519_verify` rather than returning,
+/// which is the SDK's behaviour and is the right one — a forged signature
+/// is not a policy decision to report on.
+fn verify_owner_signatures(
+    env: &Env,
+    payload: &Bytes,
+    signatures: &Vec<OwnerSignature>,
+) -> Result<(), Error> {
+    let owners: OwnerSet = env
+        .storage()
+        .instance()
+        .get(&DataKey::Owner)
+        .ok_or(Error::NotInitialized)?;
+
+    let mut seen: Vec<BytesN<32>> = Vec::new(env);
+    for signed in signatures.iter() {
+        if !owners.contains(&signed.key) {
+            return Err(Error::UnknownOwnerKey);
+        }
+        if seen.contains(&signed.key) {
+            return Err(Error::DuplicateOwnerSignature);
+        }
+        env.crypto()
+            .ed25519_verify(&signed.key, payload, &signed.signature);
+        seen.push_back(signed.key);
+    }
+
+    if seen.len() < owners.threshold {
+        return Err(Error::ThresholdNotMet);
+    }
+
     Ok(())
 }
 

@@ -4,7 +4,7 @@
 //! `scripts/deploy-testnet.sh` and the CONTRIBUTING.md walkthrough) — these
 //! tests use `mock_all_auths` to isolate everything behind `require_auth`.
 
-use crate::{Error, PrutahAccount, PrutahAccountClient};
+use crate::{Error, OwnerSet, PrutahAccount, PrutahAccountClient};
 use policy::{Allowlist, Budget, Policy, Window};
 use soroban_sdk::{
     testutils::{Address as _, Ledger},
@@ -231,9 +231,15 @@ fn rotation_does_not_take_effect_before_its_timelock() {
 
     // Pending, visible, and not yet in force.
     let pending = client.get_pending_owner().expect("rotation is pending");
-    assert_eq!(pending.new_owner, new_owner);
+    assert_eq!(
+        pending.new_owners,
+        OwnerSet::single(&env, new_owner.clone())
+    );
     assert_eq!(pending.unlock_at, 1_000 + TIMELOCK);
-    assert_eq!(client.get_owner(), old_owner);
+    assert_eq!(
+        client.get_owners(),
+        OwnerSet::single(&env, old_owner.clone())
+    );
 
     // One second short.
     at(&env, 1_000 + TIMELOCK - 1);
@@ -241,12 +247,18 @@ fn rotation_does_not_take_effect_before_its_timelock() {
         client.try_finalize_rotate_owner(),
         Err(Ok(Error::RotationNotReady))
     );
-    assert_eq!(client.get_owner(), old_owner);
+    assert_eq!(
+        client.get_owners(),
+        OwnerSet::single(&env, old_owner.clone())
+    );
 
     // Exactly at the unlock time it goes through.
     at(&env, 1_000 + TIMELOCK);
     client.finalize_rotate_owner();
-    assert_eq!(client.get_owner(), new_owner);
+    assert_eq!(
+        client.get_owners(),
+        OwnerSet::single(&env, new_owner.clone())
+    );
     assert_eq!(client.get_pending_owner(), None);
 }
 
@@ -262,7 +274,10 @@ fn cancelling_a_rotation_leaves_the_owner_alone() {
     client.cancel_rotate_owner();
 
     assert_eq!(client.get_pending_owner(), None);
-    assert_eq!(client.get_owner(), old_owner);
+    assert_eq!(
+        client.get_owners(),
+        OwnerSet::single(&env, old_owner.clone())
+    );
 
     // And the cancelled rotation cannot be finalized afterwards.
     at(&env, TIMELOCK * 10);
@@ -270,7 +285,10 @@ fn cancelling_a_rotation_leaves_the_owner_alone() {
         client.try_finalize_rotate_owner(),
         Err(Ok(Error::NoPendingRotation))
     );
-    assert_eq!(client.get_owner(), old_owner);
+    assert_eq!(
+        client.get_owners(),
+        OwnerSet::single(&env, old_owner.clone())
+    );
 }
 
 #[test]
@@ -302,7 +320,7 @@ fn a_second_rotation_proposal_replaces_the_first_and_restarts_the_clock() {
     client.rotate_owner(&second);
 
     let pending = client.get_pending_owner().unwrap();
-    assert_eq!(pending.new_owner, second);
+    assert_eq!(pending.new_owners, OwnerSet::single(&env, second.clone()));
     assert_eq!(pending.unlock_at, 200 + TIMELOCK);
 
     // The first proposal's deadline no longer buys anything.
