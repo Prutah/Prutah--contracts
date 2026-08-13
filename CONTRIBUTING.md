@@ -7,9 +7,12 @@ security-critical. Feature ideas that can live off-chain belong in
 
 ## Before you open a PR
 
-1. `cargo test` — unit tests in `policy`, `events`, and `contracts/prutah-account` (including the invariant suite).
-2. `cargo fmt` / `cargo clippy --all-targets` — clean.
-3. `stellar contract build` — the Wasm actually builds.
+Run `make check`. It does what CI does, in the order that fails fastest:
+formatting, clippy with warnings denied, the full workspace suite, and a
+Wasm build against a 64 KiB size budget.
+
+Finding out from CI eight minutes later that a line was too long is a waste
+of everyone's afternoon, including yours.
 
 ## Labels
 
@@ -45,34 +48,45 @@ independent of whether the code itself looks correct.
 
 ## Invariants the test suite hammers
 
-These are asserted directly in `policy`'s unit tests and should stay true
-across every change:
+Eight of them, each with the code that enforces it and the test that would
+fail if it stopped: **[`docs/INVARIANTS.md`](docs/INVARIANTS.md)**. Read it
+before writing an invariant-impact note — the note is structured around
+that list, and "unaffected" for all eight is a perfectly good answer when
+it is true.
 
-- No sequence of authorized payments can push any budget's `spent` above its
-  `cap` within a window.
-- An agent key can never modify its own policy, pause state, or the agent
-  set — only owner signatures reach the admin functions.
-- A removed agent is rejected on the very next `__check_auth` call — there
-  is no grace period.
-- A paused agent, an expired policy, or an agent with no registered policy
-  signs nothing (deny by default).
-- Loosening a policy (e.g. raising `per_tx_cap`) never happens implicitly;
-  every field change goes through `update_policy` under an owner signature.
+Where the tests live:
+
+| File | Layer |
+| --- | --- |
+| `policy/src/*.rs` | The rules, unit-tested without a ledger |
+| `contracts/prutah-account/src/auth_test.rs` | The rules applied at the enforcement point |
+| `contracts/prutah-account/src/owner_test.rs` | Owner threshold arithmetic |
+| `contracts/prutah-account/src/e2e_test.rs` | Real token, real signed authorization entry |
+| `contracts/prutah-account/src/test.rs` | Admin API behind `mock_all_auths` |
+
+Run `e2e_test` first after an SDK upgrade. If the account stops being wired
+into the protocol's auth path correctly, every rule in `policy` becomes
+decoration and no other test notices.
 
 ## Testnet walkthrough
 
 1. Install `stellar-cli`: `cargo install --locked stellar-cli`.
 2. `cargo test` to sanity-check locally first.
-3. Run `./scripts/deploy-testnet.sh`. It builds the Wasm, funds/generates an
-   owner and a demo agent identity via Friendbot, deploys `prutah_account`,
-   calls `initialize`, and registers the demo agent with a small open
-   policy so you have something to invoke against.
-4. Use `stellar contract invoke` against the printed contract ID to try
-   `add_agent`, `update_policy`, `pause`, and `remove_agent` as the owner
-   identity, and watch a policed token `transfer` succeed or fail as the
-   agent identity depending on the policy you set.
-5. Tear down by simply letting the testnet identities expire — there is
-   nothing else to clean up.
+3. Run `./scripts/deploy-testnet.sh`. It builds the Wasm, funds an owner
+   identity via Friendbot, deploys `prutah_account`, calls `initialize`, and
+   writes a record to `deploy/testnet.env` that the other scripts read — so
+   you never paste a contract id between commands.
+4. Register something to poke at:
+   `ASSET=<token> ./scripts/register-agent.sh <agent-pubkey-hex>`. Deploying
+   and granting spend authority are separate steps on purpose; a starter
+   policy invented by a deploy script is how an agent reaches production
+   with limits nobody chose.
+5. `./scripts/inspect-account.sh` prints the owner set, any rotation in
+   flight, and every agent's policy and remaining headroom.
+6. Watch a policed `transfer` succeed or fail as you change the policy, and
+   use `can_spend` to ask why without paying a fee to find out.
+7. Tear down by letting the testnet identities expire — there is nothing
+   else to clean up.
 
 ## Scope reminders
 
