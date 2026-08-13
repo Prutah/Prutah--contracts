@@ -3,8 +3,9 @@
 The on-chain policy engine of the Prutah suite — Soroban smart-account policies that make it cryptographically impossible for an AI agent to spend outside its mandate: per-period budgets, merchant allowlists, per-transaction caps, and instant revocation.
 
 ![License](https://img.shields.io/badge/license-Apache--2.0-blue)
-![Build](https://img.shields.io/badge/build-CI-lightgrey)
+[![CI](https://github.com/Prutah/Prutah--contracts/actions/workflows/ci.yml/badge.svg)](https://github.com/Prutah/Prutah--contracts/actions/workflows/ci.yml)
 ![Network](https://img.shields.io/badge/stellar-soroban-brightgreen)
+![Status](https://img.shields.io/badge/status-pre--audit-orange)
 
 Part of **Prutah** — the full-stack x402 agent-payments suite for Stellar. Prutah (פרוטה) is the Hebrew word for a small coin — historically the smallest unit of currency in circulation, minted for amounts too small to matter to anyone but the ledger. This repo is where that accounting lives: the rules that decide, down to the last prutah, whether a spend is authorized. See the umbrella repo for the big picture; `payer-sdk` is this repo's primary consumer.
 
