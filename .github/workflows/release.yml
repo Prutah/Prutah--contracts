@@ -31,7 +31,7 @@ jobs:
           echo "size=$(wc -c < "$WASM")" >> "$GITHUB_OUTPUT"
 
       - name: Publish the release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           files: target/wasm32-unknown-unknown/release/prutah_account.wasm
           body: |
