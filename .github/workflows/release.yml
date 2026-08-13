@@ -1,0 +1,46 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  wasm:
+    name: Build and publish the contract Wasm
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      # --locked, because a release built against a different dependency
+      # tree than the reviewed one is not the reviewed contract.
+      - name: Build
+        run: cargo build --release --locked --target wasm32-unknown-unknown -p prutah-account
+
+      - name: Hash the artifact
+        id: hash
+        run: |
+          WASM=target/wasm32-unknown-unknown/release/prutah_account.wasm
+          echo "sha256=$(sha256sum "$WASM" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "size=$(wc -c < "$WASM")" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/wasm32-unknown-unknown/release/prutah_account.wasm
+          body: |
+            `prutah_account.wasm`
+
+            - sha256: `${{ steps.hash.outputs.sha256 }}`
+            - size: ${{ steps.hash.outputs.size }} bytes
+            - commit: ${{ github.sha }}
+
+            Check this hash against what you are about to deploy. A
+            deployed contract nobody can tie back to a reviewed commit is
+            an unreviewed contract.
