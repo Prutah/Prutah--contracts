@@ -136,11 +136,16 @@ That design point matters: because enforcement lives in `__check_auth`, any paym
 
 | Milestone | Scope | Status |
 | --- | --- | --- |
-| M1 | `prutah_account` + budget/cap/allowlist policy, testnet, invariant suite | 🔨 In progress |
-| M2 | Multi-budget composition, expiry, pause/unpause, typed reject events | Planned |
-| M3 | Owner multisig + timelocked rotation; policy templates (read-only helpers) | Planned |
+| M1 | `prutah_account` + budget/cap/allowlist policy, testnet, invariant suite | ✅ Done |
+| M2 | Multi-budget composition, expiry, pause/unpause, typed reject events | ✅ Done |
+| M3 | Owner multisig + timelocked rotation; policy templates (read-only helpers) | ✅ Done |
 | M4 | Approval escalation: payments above a threshold park as pending until an owner co-signs | Planned |
 | M5 | Audit Bank review, mainnet deployment, deployment addresses published here | Planned |
+
+M1–M3 are complete and covered by the suite in `docs/INVARIANTS.md`: the
+policy rules, the enforcement point, the owner threshold, and one
+end-to-end test that moves real tokens through a real signed authorization
+entry. Not yet audited, not yet on mainnet — see M5.
 
 ## Contributing
 
