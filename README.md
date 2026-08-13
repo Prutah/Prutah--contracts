@@ -202,12 +202,24 @@ The rule of this repo: it is small on purpose. Every line inside `__check_auth` 
 
 ```bash
 git clone https://github.com/Prutah/Prutah--contracts && cd Prutah--contracts
-cargo test                       # unit + invariant suite
-stellar contract build           # build Wasm
-./scripts/deploy-testnet.sh      # deploy + register a demo agent
+make check                       # fmt, clippy, tests, Wasm size budget
+make build                       # build Wasm
+./scripts/deploy-testnet.sh      # deploy and record the deployment
+ASSET=<token> ./scripts/register-agent.sh <agent-pubkey-hex>
+./scripts/inspect-account.sh     # owner set, agents, remaining headroom
 ```
 
-See `CONTRIBUTING.md` for the invariant-note format and testnet walkthrough.
+## Documentation
+
+| Document | For |
+| --- | --- |
+| [`docs/INVARIANTS.md`](docs/INVARIANTS.md) | What is true no matter what the off-chain world does, and the test pinning each one |
+| [`docs/POLICY.md`](docs/POLICY.md) | Writing a policy without accidentally writing a looser one |
+| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Crate layout, storage model, evaluation order |
+| [`docs/EVENTS.md`](docs/EVENTS.md) | The audit surface `backend` indexes |
+| [`docs/OPERATIONS.md`](docs/OPERATIONS.md) | Runbook: revoke, pause, rotate, respond to a compromise |
+| [`CONTRIBUTING.md`](CONTRIBUTING.md) | Invariant-note format and testnet walkthrough |
+| [`SECURITY.md`](SECURITY.md) | Reporting anything that lets a signer exceed its mandate |
 
 ## Ecosystem Alignment
 
