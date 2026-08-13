@@ -192,3 +192,64 @@ fn rotation_can_change_the_threshold_of_the_same_keys() {
 
     assert_eq!(client.get_owners(), OwnerSet { keys, threshold: 3 });
 }
+
+#[test]
+fn an_account_can_only_be_initialized_once_by_either_door() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register_contract(None, PrutahAccount);
+    let client = PrutahAccountClient::new(&env, &id);
+
+    client.initialize(&public(&env, &signing_key(1)));
+
+    // Both entry points write the same storage key, so neither can be used
+    // to take over an account the other already claimed.
+    assert_eq!(
+        client.try_initialize(&public(&env, &signing_key(2))),
+        Err(Ok(Error::AlreadyInitialized))
+    );
+    assert_eq!(
+        client
+            .try_initialize_multisig(&Vec::from_array(&env, [public(&env, &signing_key(2))]), &1,),
+        Err(Ok(Error::AlreadyInitialized))
+    );
+
+    assert_eq!(
+        client.get_owners(),
+        OwnerSet::single(&env, public(&env, &signing_key(1)))
+    );
+}
+
+#[test]
+fn initialize_is_the_single_key_form_of_initialize_multisig() {
+    let single = account_with(1, &[1]);
+    let env = Env::default();
+    env.mock_all_auths();
+    let sugar = env.register_contract(None, PrutahAccount);
+    let sugar_client = PrutahAccountClient::new(&env, &sugar);
+    sugar_client.initialize(&public(&env, &signing_key(1)));
+
+    // The sugar must not quietly produce a different owner set from the
+    // explicit call — it is the path the deploy script takes.
+    assert_eq!(
+        PrutahAccountClient::new(&single.env, &single.id)
+            .get_owners()
+            .threshold,
+        sugar_client.get_owners().threshold
+    );
+    assert_eq!(sugar_client.get_owners().keys.len(), 1);
+}
+
+#[test]
+fn an_uninitialized_account_administers_nothing() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register_contract(None, PrutahAccount);
+    let client = PrutahAccountClient::new(&env, &id);
+
+    // No owner set means no signature can meet a threshold, so there is no
+    // window between deploy and initialize in which anything is spendable.
+    assert_eq!(client.try_get_owners(), Err(Ok(Error::NotInitialized)));
+    assert_eq!(client.get_pending_owner(), None);
+    assert_eq!(client.agent_count(), 0);
+}
