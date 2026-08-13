@@ -235,9 +235,9 @@ impl PrutahAccount {
             .persistent()
             .get(&key)
             .ok_or(Error::AgentNotFound)?;
-        let old_hash = env.crypto().sha256(&policy_bytes(&env, &state.policy));
+        let old_hash = env.crypto().sha256(&state.policy.fingerprint(&env));
         state.policy = policy;
-        let new_hash = env.crypto().sha256(&policy_bytes(&env, &state.policy));
+        let new_hash = env.crypto().sha256(&state.policy.fingerprint(&env));
         env.storage().persistent().set(&key, &state);
         Self::extend_agent_ttl(&env, &key);
         Self::extend_instance_ttl(&env);
@@ -510,20 +510,6 @@ fn authorize_transfers(
         .persistent()
         .extend_ttl(&key, AGENT_TTL_THRESHOLD, AGENT_TTL);
     Ok(())
-}
-
-/// A deterministic fingerprint of the fields that define spend authority.
-/// Used only to make `policy_updated` events diffable off-chain — not
-/// consumed by evaluation, so it doesn't need to cover every field.
-fn policy_bytes(env: &Env, policy: &Policy) -> soroban_sdk::Bytes {
-    let mut bytes = soroban_sdk::Bytes::new(env);
-    bytes.extend_from_array(&policy.per_tx_cap.to_be_bytes());
-    bytes.extend_from_array(&[policy.active as u8]);
-    bytes.extend_from_array(&policy.valid_until.unwrap_or(0).to_be_bytes());
-    for budget in policy.budgets.iter() {
-        bytes.extend_from_array(&budget.cap.to_be_bytes());
-    }
-    bytes
 }
 
 /// Matches a `Context` against a standard token `transfer(from, to, amount)`
