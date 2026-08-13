@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security vulnerability
+    url: https://github.com/Prutah/Prutah--contracts/blob/main/SECURITY.md
+    about: Anything that lets a signer spend outside its policy — report privately, never as an issue.
+  - name: SDK, x402, or payment-construction question
+    url: https://github.com/Prutah/payer-sdk/issues
+    about: This repo only decides whether a spend is authorized. Building and submitting payments lives in payer-sdk.
+  - name: Indexing, alerting, or audit-trail question
+    url: https://github.com/Prutah/backend/issues
+    about: The contract emits events; querying their history is the indexer's job.
