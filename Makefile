@@ -29,7 +29,7 @@ check: ## Everything CI checks, locally, failing fastest first
 	./scripts/check.sh
 
 .PHONY: deploy-testnet
-deploy-testnet: build ## Deploy to testnet and register a demo agent
+deploy-testnet: build ## Deploy to testnet and record the deployment
 	./scripts/deploy-testnet.sh
 
 .PHONY: clean
