@@ -9,25 +9,16 @@
 mod allowlist;
 mod budget;
 mod reject;
+mod rules;
 mod window;
 
 pub use allowlist::Allowlist;
 pub use budget::Budget;
 pub use reject::RejectReason;
+pub use rules::Policy;
 pub use window::Window;
 
-use soroban_sdk::{contracttype, Address, Env, Vec};
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Policy {
-    pub budgets: Vec<Budget>,
-    pub allowlist: Allowlist,
-    pub per_tx_cap: i128,
-    pub assets: Vec<Address>,
-    pub valid_until: Option<u64>,
-    pub active: bool,
-}
+use soroban_sdk::{Address, Env, Vec};
 
 /// Evaluate whether `amount` of `asset` paid to `payee` is authorized under
 /// `policy` at ledger time `now`. Returns the budgets as they should be
