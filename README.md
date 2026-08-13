@@ -57,11 +57,23 @@ The Soroban custom-account contract that is the agent's wallet. Implements `__ch
 | Function | Auth | Purpose |
 | --- | --- | --- |
 | `__check_auth(signature_payload, signatures, auth_contexts)` | protocol | The enforcement point: verifies the signature, identifies the signer class, and — for agent keys — evaluates the attached policy against the payment in `auth_contexts`. Rejection here is a failed transaction, full stop. |
+| `initialize(owner)` / `initialize_multisig(keys, threshold)` | once | Sets the owner set. One key with a threshold of one is the ordinary case |
 | `add_agent(agent_pubkey, policy)` | owner | Registers an agent key with its policy |
 | `remove_agent(agent_pubkey)` | owner | Instant revocation — the key is dead on the next ledger |
 | `update_policy(agent_pubkey, policy)` | owner | Replace an agent's policy (tightening applies immediately; see design notes) |
 | `pause(agent_pubkey)` / `unpause(agent_pubkey)` | owner | Emergency stop without deleting policy state |
-| `rotate_owner(new_owner)` | owner (timelocked) | Owner key rotation |
+| `rotate_owner(new_owner)` / `rotate_owners(keys, threshold)` | owner (timelocked) | Propose a new owner set |
+| `cancel_rotate_owner()` | owner | Withdraw a rotation still inside its timelock |
+| `finalize_rotate_owner()` | anyone | Complete a rotation whose timelock has elapsed |
+| `get_owners()` / `get_pending_owner()` | — | Read the owner set, and any rotation in flight |
+| `list_agents()` / `agent_count()` | — | Enumerate registered agents |
+| `get_policy(agent)` / `get_budget_state(agent)` | — | Read a policy, and headroom with windows already rolled |
+| `can_spend(agent, payee, asset, amount)` | — | Dry run: `None` would go through, `Some(reason)` is the rule that refuses |
+
+Owner keys administer and never spend through policy. Agent keys spend
+under policy and administer nothing — not because a permission table says
+so, but because every administrative call is a non-transfer context, which
+the agent branch of `__check_auth` refuses by construction.
 
 ### 2. `policy` — the rule set (library crate, evaluated inside `__check_auth`)
 
