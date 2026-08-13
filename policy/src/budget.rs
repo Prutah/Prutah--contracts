@@ -58,17 +58,24 @@ impl Budget {
     /// an operator watching the dashboard could never say when the budget
     /// refills. Skipping several windows at once collapses to one step.
     pub fn rolled(&self, now: u64) -> Budget {
-        let elapsed = now.saturating_sub(self.window_start);
         let len = self.window.seconds();
-        if elapsed >= len {
-            Budget {
+        let elapsed = now.saturating_sub(self.window_start);
+
+        match elapsed.checked_div(len) {
+            Some(windows) if windows > 0 => Budget {
                 cap: self.cap,
                 window: self.window,
                 spent: 0,
-                window_start: self.window_start.saturating_add((elapsed / len) * len),
-            }
-        } else {
-            self.clone()
+                window_start: self
+                    .window_start
+                    .saturating_add(windows.saturating_mul(len)),
+            },
+            // Still inside the window — or, unreachably, a zero-length one.
+            // Every `Window` is a positive number of seconds, but if that
+            // ever stopped being true, not rolling is the conservative
+            // answer: the budget stays spent rather than refilling on
+            // every evaluation.
+            _ => self.clone(),
         }
     }
 
