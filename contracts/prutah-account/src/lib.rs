@@ -562,4 +562,6 @@ fn extract_transfer(env: &Env, ctx: &Context) -> Option<(Address, Address, i128)
 #[cfg(test)]
 mod auth_test;
 #[cfg(test)]
+mod e2e_test;
+#[cfg(test)]
 mod test;
