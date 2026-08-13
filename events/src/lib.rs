@@ -12,6 +12,9 @@
 
 pub mod topics;
 
+#[cfg(test)]
+mod test;
+
 use policy::{Budget, RejectReason};
 use soroban_sdk::{Address, BytesN, Env, Vec};
 
