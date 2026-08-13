@@ -17,6 +17,9 @@ cargo clippy --workspace --all-targets --all-features -- -D warnings
 step "Tests"
 cargo test --workspace --all-features
 
+step "Documentation links"
+./scripts/check-links.sh
+
 step "Wasm build"
 cargo build --release --target wasm32-unknown-unknown -p prutah-account
 SIZE=$(wc -c < target/wasm32-unknown-unknown/release/prutah_account.wasm)

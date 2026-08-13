@@ -71,6 +71,13 @@ jobs:
           name: prutah_account.wasm
           path: target/wasm32-unknown-unknown/release/prutah_account.wasm
 
+  docs:
+    name: Documentation links
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: ./scripts/check-links.sh
+
   supply-chain:
     name: Advisories and licenses
     runs-on: ubuntu-latest
