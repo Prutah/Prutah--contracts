@@ -2,7 +2,7 @@
 # Pinned so every contributor and CI run produces byte-identical Wasm.
 # Bumping this is a security-relevant change: the compiler is part of the
 # trusted computing base for `__check_auth`.
-channel = "1.81.0"
+channel = "1.97.1"
 components = ["rustfmt", "clippy"]
 targets = ["wasm32-unknown-unknown"]
 profile = "minimal"
