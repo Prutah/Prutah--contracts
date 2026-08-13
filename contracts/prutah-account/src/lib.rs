@@ -33,6 +33,15 @@ pub enum Error {
     TooManyAgents = 8,
     NoPendingRotation = 9,
     NoContexts = 17,
+    // 30-series: the owner set, and meeting its threshold.
+    OwnerSetEmpty = 30,
+    TooManyOwners = 31,
+    ThresholdTooLow = 32,
+    ThresholdUnreachable = 33,
+    DuplicateOwnerKey = 34,
+    UnknownOwnerKey = 35,
+    DuplicateOwnerSignature = 36,
+    ThresholdNotMet = 37,
     RejectOverBudget = 10,
     RejectNotAllowlisted = 11,
     RejectOverCap = 12,
@@ -598,6 +607,10 @@ fn extract_transfer(env: &Env, ctx: &Context) -> Option<(Address, Address, i128)
         _ => None,
     }
 }
+
+mod owners;
+
+pub use owners::{OwnerSet, MAX_OWNERS};
 
 #[cfg(test)]
 mod auth_test;
