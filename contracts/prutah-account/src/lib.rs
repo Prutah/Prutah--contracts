@@ -82,6 +82,24 @@ impl From<RejectReason> for Error {
 /// replaced faster than the legitimate owner can notice and react.
 const ROTATION_TIMELOCK_SECONDS: u64 = 48 * 60 * 60;
 
+/// Ledgers close roughly every five seconds.
+const DAY_IN_LEDGERS: u32 = 17_280;
+
+/// How far ahead the account's own instance entry is kept alive, and how
+/// close to expiry it has to get before a write bothers extending it.
+const INSTANCE_TTL: u32 = 90 * DAY_IN_LEDGERS;
+const INSTANCE_TTL_THRESHOLD: u32 = INSTANCE_TTL - 30 * DAY_IN_LEDGERS;
+
+/// Same, for a single agent's state.
+///
+/// Letting an agent entry lapse fails closed — the lookup misses and the
+/// signature is refused — so this is an availability control, not a
+/// security one. It still matters: an agent whose entry expired mid-run
+/// looks exactly like an agent that was revoked, and the operator has no
+/// way to tell those apart from the failure alone.
+const AGENT_TTL: u32 = 90 * DAY_IN_LEDGERS;
+const AGENT_TTL_THRESHOLD: u32 = AGENT_TTL - 30 * DAY_IN_LEDGERS;
+
 /// Most agents one account may carry.
 ///
 /// The registry is a single instance-storage entry read on every
@@ -178,6 +196,8 @@ impl PrutahAccount {
             },
         );
         env.storage().instance().set(&DataKey::Agents, &agents);
+        Self::extend_agent_ttl(&env, &key);
+        Self::extend_instance_ttl(&env);
         events::agent_added(&env, &agent);
         Ok(())
     }
@@ -217,6 +237,8 @@ impl PrutahAccount {
         state.policy = policy;
         let new_hash = env.crypto().sha256(&policy_bytes(&env, &state.policy));
         env.storage().persistent().set(&key, &state);
+        Self::extend_agent_ttl(&env, &key);
+        Self::extend_instance_ttl(&env);
         events::policy_updated(&env, &agent, &old_hash.into(), &new_hash.into());
         Ok(())
     }
@@ -241,6 +263,8 @@ impl PrutahAccount {
             .ok_or(Error::AgentNotFound)?;
         state.paused = paused;
         env.storage().persistent().set(&key, &state);
+        Self::extend_agent_ttl(&env, &key);
+        Self::extend_instance_ttl(&env);
         if paused {
             events::paused(&env, &agent);
         } else {
@@ -288,6 +312,24 @@ impl PrutahAccount {
     /// How many agents are registered.
     pub fn agent_count(env: Env) -> u32 {
         Self::agent_index(&env).len()
+    }
+
+    /// Push the account's instance entry further from expiry.
+    ///
+    /// Called on every state-changing entry point rather than on reads, so
+    /// an account in active use never lapses, and one nobody is using does
+    /// not cost rent forever.
+    fn extend_instance_ttl(env: &Env) {
+        env.storage()
+            .instance()
+            .extend_ttl(INSTANCE_TTL_THRESHOLD, INSTANCE_TTL);
+    }
+
+    /// Same, for one agent's state entry.
+    fn extend_agent_ttl(env: &Env, key: &DataKey) {
+        env.storage()
+            .persistent()
+            .extend_ttl(key, AGENT_TTL_THRESHOLD, AGENT_TTL);
     }
 
     fn agent_index(env: &Env) -> Vec<BytesN<32>> {
@@ -392,6 +434,10 @@ impl CustomAccountInterface for PrutahAccount {
                 }
 
                 env.storage().persistent().set(&key, &state);
+                // A spending agent keeps its own entry alive. Without this
+                // a busy agent could still lapse, and a lapsed entry is
+                // indistinguishable from a revoked one.
+                Self::extend_agent_ttl(&env, &key);
                 Ok(())
             }
         }
