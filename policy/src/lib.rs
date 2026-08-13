@@ -6,20 +6,15 @@
 //! pure evaluation logic over a `Policy` snapshot, kept separate from the
 //! account contract so the rules can be unit-tested without a ledger.
 
+mod allowlist;
 mod budget;
 mod window;
 
+pub use allowlist::Allowlist;
 pub use budget::Budget;
 pub use window::Window;
 
 use soroban_sdk::{contracttype, Address, Env, Vec};
-
-#[contracttype]
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum Allowlist {
-    Any,
-    List(Vec<Address>),
-}
 
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,13 +67,8 @@ pub fn evaluate(
         return Err(RejectReason::BadAsset);
     }
 
-    match &policy.allowlist {
-        Allowlist::Any => {}
-        Allowlist::List(payees) => {
-            if !payees.contains(payee) {
-                return Err(RejectReason::NotAllowlisted);
-            }
-        }
+    if !policy.allowlist.allows(payee) {
+        return Err(RejectReason::NotAllowlisted);
     }
 
     if amount > policy.per_tx_cap {
