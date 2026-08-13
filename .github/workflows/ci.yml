@@ -40,3 +40,21 @@ jobs:
           components: clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets --all-features
+
+  wasm:
+    name: Wasm build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - name: Build contract Wasm
+        run: cargo build --release --target wasm32-unknown-unknown -p prutah-account
+      - name: Report Wasm size
+        run: ls -l target/wasm32-unknown-unknown/release/prutah_account.wasm
+      - uses: actions/upload-artifact@v4
+        with:
+          name: prutah_account.wasm
+          path: target/wasm32-unknown-unknown/release/prutah_account.wasm
