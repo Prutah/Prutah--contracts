@@ -56,6 +56,55 @@ fn initialize_then_add_agent_persists_policy() {
 }
 
 #[test]
+fn malformed_policy_is_refused_at_registration() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 9);
+
+    client.initialize(&owner_key(&env));
+
+    let mut bad = open_policy(&env, &asset);
+    bad.per_tx_cap = -1;
+    assert_eq!(
+        client.try_add_agent(&agent, &bad),
+        Err(Ok(Error::PolicyNegativePerTxCap))
+    );
+
+    // Nothing was stored: a refused registration leaves no half-agent.
+    assert_eq!(client.get_policy(&agent), None);
+}
+
+#[test]
+fn update_policy_refuses_a_malformed_replacement() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 10);
+
+    client.initialize(&owner_key(&env));
+    client.add_agent(&agent, &open_policy(&env, &asset));
+
+    let mut bad = open_policy(&env, &asset);
+    bad.budgets.set(
+        0,
+        Budget {
+            spent: -1,
+            ..Budget::new(1_000, Window::Daily)
+        },
+    );
+    assert_eq!(
+        client.try_update_policy(&agent, &bad),
+        Err(Ok(Error::PolicyNegativeSpend))
+    );
+
+    // The good policy survives the failed replacement.
+    assert_eq!(client.get_policy(&agent).unwrap().per_tx_cap, 100);
+}
+
+#[test]
 fn double_initialize_fails() {
     let env = Env::default();
     env.mock_all_auths();

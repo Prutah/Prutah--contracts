@@ -11,7 +11,7 @@
 //! transfer that fails policy, fails the whole authorization. Deny by
 //! default is enforced here, not just documented.
 
-use policy::{Policy, RejectReason};
+use policy::{Policy, PolicyError, RejectReason};
 use soroban_sdk::{
     auth::{Context, CustomAccountInterface},
     contract, contracterror, contractimpl, contracttype,
@@ -37,6 +37,30 @@ pub enum Error {
     RejectPaused = 14,
     RejectBadAsset = 15,
     RejectInvalidAmount = 16,
+    // 20-series: the policy the owner supplied is malformed. Distinct codes
+    // because "your policy was refused" is useless without saying which
+    // field is wrong.
+    PolicyNegativePerTxCap = 20,
+    PolicyNegativeBudgetCap = 21,
+    PolicyNegativeSpend = 22,
+    PolicyTooManyBudgets = 23,
+    PolicyTooManyPayees = 24,
+    PolicyTooManyAssets = 25,
+    PolicyAlreadyExpired = 26,
+}
+
+impl From<PolicyError> for Error {
+    fn from(error: PolicyError) -> Self {
+        match error {
+            PolicyError::NegativePerTxCap => Error::PolicyNegativePerTxCap,
+            PolicyError::NegativeBudgetCap => Error::PolicyNegativeBudgetCap,
+            PolicyError::NegativeSpend => Error::PolicyNegativeSpend,
+            PolicyError::TooManyBudgets => Error::PolicyTooManyBudgets,
+            PolicyError::TooManyPayees => Error::PolicyTooManyPayees,
+            PolicyError::TooManyAssets => Error::PolicyTooManyAssets,
+            PolicyError::AlreadyExpired => Error::PolicyAlreadyExpired,
+        }
+    }
 }
 
 impl From<RejectReason> for Error {
@@ -102,6 +126,7 @@ impl PrutahAccount {
     /// Registers an agent key with its policy. Owner-only.
     pub fn add_agent(env: Env, agent: BytesN<32>, policy: Policy) -> Result<(), Error> {
         Self::require_owner(&env)?;
+        policy.validate(env.ledger().timestamp())?;
         let key = DataKey::Agent(agent.clone());
         if env.storage().persistent().has(&key) {
             return Err(Error::AgentAlreadyExists);
@@ -133,6 +158,7 @@ impl PrutahAccount {
     /// is no delay mechanism here for an attacker to race. Owner-only.
     pub fn update_policy(env: Env, agent: BytesN<32>, policy: Policy) -> Result<(), Error> {
         Self::require_owner(&env)?;
+        policy.validate(env.ledger().timestamp())?;
         let key = DataKey::Agent(agent.clone());
         let mut state: AgentState = env
             .storage()
