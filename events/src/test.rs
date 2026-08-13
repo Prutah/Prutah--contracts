@@ -170,3 +170,76 @@ fn owner_rotated_names_both_key_sets() {
     // without having to reconstruct who the previous owners were.
     expect_data(&env, &published, (old_owners, new_owners).into_val(&env));
 }
+
+#[test]
+fn topic_names_are_stable() {
+    // backend subscribes to these exact strings. Renaming one silently
+    // drops history on the dashboard: the contract keeps emitting, the
+    // indexer keeps listening, and they stop talking about the same thing.
+    // If a rename is genuinely wanted, changing this list is the moment to
+    // notice it needs coordinating with the indexer.
+    assert_eq!(topics::SPEND, "spend");
+    assert_eq!(topics::REJECT, "reject");
+    assert_eq!(topics::POLICY, "policy");
+    assert_eq!(topics::AGENT_ADDED, "agent_added");
+    assert_eq!(topics::AGENT_REMOVED, "agent_removed");
+    assert_eq!(topics::PAUSED, "paused");
+    assert_eq!(topics::UNPAUSED, "unpaused");
+    assert_eq!(topics::INITIALIZED, "initialized");
+    assert_eq!(topics::ROTATION_STARTED, "rotation_started");
+    assert_eq!(topics::ROTATION_CANCELLED, "rotation_cancelled");
+    assert_eq!(topics::OWNER_ROTATED, "owner_rotated");
+}
+
+#[test]
+fn every_event_starts_with_the_suite_namespace() {
+    let env = Env::default();
+
+    // One subscription on ("prutah", *) has to catch everything, or an
+    // indexer has to enumerate topics it does not yet know about.
+    let events = emitting(&env, |env| {
+        crate::agent_added(env, &agent(env));
+        crate::paused(env, &agent(env));
+        crate::unpaused(env, &agent(env));
+        crate::agent_removed(env, &agent(env));
+    });
+
+    assert_eq!(events.len(), 4);
+    for at in 0..events.len() {
+        let published = events.get(at).unwrap();
+        assert_eq!(
+            Vec::from_array(&env, [published.1.get(0).unwrap()]),
+            Vec::from_array(&env, [topics::namespace().into_val(&env)])
+        );
+    }
+}
+
+#[test]
+fn a_reject_reason_survives_the_round_trip_into_an_event() {
+    let env = Env::default();
+    let payee = Address::generate(&env);
+    let asset = Address::generate(&env);
+
+    // Every reason, because a variant added without a matching event field
+    // would be indistinguishable from the one before it in the audit trail.
+    for reason in [
+        RejectReason::OverBudget,
+        RejectReason::NotAllowlisted,
+        RejectReason::OverCap,
+        RejectReason::Expired,
+        RejectReason::Paused,
+        RejectReason::BadAsset,
+        RejectReason::InvalidAmount,
+        RejectReason::NotRegistered,
+    ] {
+        let events = emitting(&env, |env| {
+            crate::reject(env, &agent(env), &payee, &asset, 1, reason)
+        });
+        let published = events.get(events.len() - 1).unwrap();
+        expect_data(
+            &env,
+            &published,
+            (agent(&env), payee.clone(), asset.clone(), 1i128, reason).into_val(&env),
+        );
+    }
+}
