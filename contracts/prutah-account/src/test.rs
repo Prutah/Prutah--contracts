@@ -116,6 +116,47 @@ fn double_initialize_fails() {
 }
 
 #[test]
+fn agents_can_be_enumerated_without_knowing_their_keys() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+
+    client.initialize(&owner_key(&env));
+    assert_eq!(client.agent_count(), 0);
+
+    client.add_agent(&agent_key(&env, 11), &open_policy(&env, &asset));
+    client.add_agent(&agent_key(&env, 12), &open_policy(&env, &asset));
+
+    let agents = client.list_agents();
+    assert_eq!(agents.len(), 2);
+    assert!(agents.contains(agent_key(&env, 11)));
+    assert!(agents.contains(agent_key(&env, 12)));
+
+    client.remove_agent(&agent_key(&env, 11));
+    let agents = client.list_agents();
+    assert_eq!(agents.len(), 1);
+    assert!(!agents.contains(agent_key(&env, 11)));
+    assert!(agents.contains(agent_key(&env, 12)));
+}
+
+#[test]
+fn re_registering_a_removed_agent_does_not_duplicate_the_index() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let client = setup(&env);
+    let asset = Address::generate(&env);
+    let agent = agent_key(&env, 13);
+
+    client.initialize(&owner_key(&env));
+    client.add_agent(&agent, &open_policy(&env, &asset));
+    client.remove_agent(&agent);
+    client.add_agent(&agent, &open_policy(&env, &asset));
+
+    assert_eq!(client.agent_count(), 1);
+}
+
+#[test]
 fn remove_agent_clears_policy() {
     let env = Env::default();
     env.mock_all_auths();

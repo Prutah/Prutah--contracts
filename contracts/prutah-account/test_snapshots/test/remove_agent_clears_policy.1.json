@@ -190,6 +190,18 @@
                         "key": {
                           "vec": [
                             {
+                              "symbol": "Agents"
+                            }
+                          ]
+                        },
+                        "val": {
+                          "vec": []
+                        }
+                      },
+                      {
+                        "key": {
+                          "vec": [
+                            {
                               "symbol": "Owner"
                             }
                           ]

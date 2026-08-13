@@ -30,6 +30,7 @@ pub enum Error {
     AgentAlreadyExists = 5,
     UnsupportedContext = 6,
     RotationNotReady = 7,
+    TooManyAgents = 8,
     RejectOverBudget = 10,
     RejectNotAllowlisted = 11,
     RejectOverCap = 12,
@@ -81,6 +82,14 @@ impl From<RejectReason> for Error {
 /// replaced faster than the legitimate owner can notice and react.
 const ROTATION_TIMELOCK_SECONDS: u64 = 48 * 60 * 60;
 
+/// Most agents one account may carry.
+///
+/// The registry is a single instance-storage entry read on every
+/// registration, so it has to stay small. Accounts needing more than this
+/// should be separate accounts — which is also better blast-radius
+/// hygiene than one account funding fifty agents.
+const MAX_AGENTS: u32 = 32;
+
 #[contracttype]
 #[derive(Clone)]
 pub struct AgentState {
@@ -99,6 +108,10 @@ pub struct PendingOwner {
 pub enum DataKey {
     Owner,
     PendingOwner,
+    /// The registry of agent keys. Agent *state* lives under
+    /// `Agent(key)`; this is only the index, so an operator can enumerate
+    /// what they have registered without knowing the keys in advance.
+    Agents,
     Agent(BytesN<32>),
 }
 
@@ -151,6 +164,12 @@ impl PrutahAccount {
         if env.storage().persistent().has(&key) {
             return Err(Error::AgentAlreadyExists);
         }
+        let mut agents = Self::agent_index(&env);
+        if agents.len() >= MAX_AGENTS {
+            return Err(Error::TooManyAgents);
+        }
+        agents.push_back(agent.clone());
+
         env.storage().persistent().set(
             &key,
             &AgentState {
@@ -158,6 +177,7 @@ impl PrutahAccount {
                 paused: false,
             },
         );
+        env.storage().instance().set(&DataKey::Agents, &agents);
         events::agent_added(&env, &agent);
         Ok(())
     }
@@ -170,6 +190,14 @@ impl PrutahAccount {
             return Err(Error::AgentNotFound);
         }
         env.storage().persistent().remove(&key);
+
+        let agents = Self::agent_index(&env);
+        if let Some(at) = agents.first_index_of(agent.clone()) {
+            let mut agents = agents;
+            agents.remove(at);
+            env.storage().instance().set(&DataKey::Agents, &agents);
+        }
+
         events::agent_removed(&env, &agent);
         Ok(())
     }
@@ -250,6 +278,23 @@ impl PrutahAccount {
             .set(&DataKey::Owner, &pending.new_owner);
         env.storage().instance().remove(&DataKey::PendingOwner);
         Ok(())
+    }
+
+    /// Every agent key registered on this account.
+    pub fn list_agents(env: Env) -> Vec<BytesN<32>> {
+        Self::agent_index(&env)
+    }
+
+    /// How many agents are registered.
+    pub fn agent_count(env: Env) -> u32 {
+        Self::agent_index(&env).len()
+    }
+
+    fn agent_index(env: &Env) -> Vec<BytesN<32>> {
+        env.storage()
+            .instance()
+            .get(&DataKey::Agents)
+            .unwrap_or_else(|| Vec::new(env))
     }
 
     pub fn get_policy(env: Env, agent: BytesN<32>) -> Option<Policy> {
