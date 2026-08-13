@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# A new push supersedes the run in flight; nothing here is worth finishing
+# for a commit that has already been replaced.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
@@ -52,8 +58,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build contract Wasm
         run: cargo build --release --target wasm32-unknown-unknown -p prutah-account
-      - name: Report Wasm size
-        run: ls -l target/wasm32-unknown-unknown/release/prutah_account.wasm
+      - name: Check the Wasm size budget
+        run: |
+          SIZE=$(wc -c < target/wasm32-unknown-unknown/release/prutah_account.wasm)
+          echo "prutah_account.wasm: $SIZE bytes"
+          # Every byte is deployed and every instruction runs on every
+          # payment. A jump should be argued for in review, not discovered
+          # after a mainnet deploy.
+          test "$SIZE" -le 65536 || { echo "over the 65536 byte budget"; exit 1; }
       - uses: actions/upload-artifact@v4
         with:
           name: prutah_account.wasm
