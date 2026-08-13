@@ -130,9 +130,14 @@ Every decision emits a structured event, because an audit trail you can't index 
 | Event | Emitted when |
 | --- | --- |
 | `spend(agent, payee, asset, amount, budget_state)` | Payment authorized |
-| `reject(agent, payee, asset, amount, reason)` | Payment refused — reason is a typed enum (`OverBudget`, `NotAllowlisted`, `OverCap`, `Expired`, `Paused`, `BadAsset`) |
-| `policy_updated(agent, old_hash, new_hash)` | Policy change |
-| `agent_added` / `agent_removed` / `paused` / `unpaused` | Lifecycle |
+| `reject(agent, payee, asset, amount, reason)` | Payment refused — reason is a typed enum (`OverBudget`, `NotAllowlisted`, `OverCap`, `Expired`, `Paused`, `BadAsset`, `InvalidAmount`) |
+| `policy_updated(agent, old_hash, new_hash)` | Policy change — hashes cover everything that decides spend authority and ignore accounting, so spending never reads as a policy change |
+| `agent_added` / `agent_removed` / `paused` / `unpaused` | Agent lifecycle |
+| `initialized` / `rotation_started` / `rotation_cancelled` / `owner_rotated` | Account ownership |
+
+`rotation_started` carries `unlock_at` and the new threshold, and is the
+event to alert on: a 48-hour timelock only buys time if somebody is
+watching. Full reference in `docs/EVENTS.md`.
 
 `backend` indexes these into the queryable audit trail and alerting ("agent hit 80% of monthly budget") that `dashboard` displays. The contract emits; it never stores history beyond current budget state — history is the indexer's job.
 
@@ -142,8 +147,16 @@ The exact surface `payer-sdk` and `backend` build against (copied into their REA
 
 ```rust
 // payer-sdk (via core) — read before building a payment:
-fn get_policy(agent: BytesN<32>) -> Option<Policy>;      // pre-check locally, fail fast
-fn get_budget_state(agent: BytesN<32>) -> Vec<Budget>;   // remaining headroom
+fn get_policy(agent: BytesN<32>) -> Option<Policy>;      // the whole mandate
+fn get_budget_state(agent: BytesN<32>) -> Vec<Budget>;   // headroom, windows already rolled
+
+// the pre-check that answers the actual question — None means the payment
+// would be authorized, Some(reason) is the rule that would refuse it. Same
+// evaluator, same policy, so the answer matches enforcement at the moment
+// it is asked. Failing here costs nothing; learning the same thing from
+// __check_auth costs a transaction fee and a wasted x402 round trip.
+fn can_spend(agent: BytesN<32>, payee: Address, asset: Address, amount: i128)
+    -> Option<RejectReason>;
 
 // the payment itself: a standard token transfer authorized by the
 // smart account — enforcement happens inside __check_auth, invisibly
