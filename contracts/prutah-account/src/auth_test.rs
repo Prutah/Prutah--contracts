@@ -373,3 +373,75 @@ fn a_reject_is_reported_with_its_reason() {
         Err(Error::from(RejectReason::OverCap))
     );
 }
+
+#[test]
+fn can_spend_answers_the_same_way_check_auth_does() {
+    let h = Harness::new();
+    h.register(&h.policy(1_000, 400));
+    let agent = public(&h.env, &h.agent);
+
+    // Allowed, and the answer holds when the payment is actually made.
+    assert_eq!(h.client().can_spend(&agent, &h.payee, &h.asset, &400), None);
+    assert_eq!(h.check(&h.agent, h.transfer(400)), Ok(()));
+
+    // Over the per-transaction cap.
+    assert_eq!(
+        h.client().can_spend(&agent, &h.payee, &h.asset, &401),
+        Some(RejectReason::OverCap)
+    );
+
+    // Within the cap but past what is left of the budget.
+    assert_eq!(h.check(&h.agent, h.transfer(400)), Ok(()));
+    assert_eq!(
+        h.client().can_spend(&agent, &h.payee, &h.asset, &400),
+        Some(RejectReason::OverBudget)
+    );
+    assert_eq!(h.client().can_spend(&agent, &h.payee, &h.asset, &200), None);
+}
+
+#[test]
+fn can_spend_does_not_mistake_an_unknown_agent_for_an_allowed_one() {
+    let h = Harness::new();
+    let stranger = public(&h.env, &signing_key(77));
+
+    assert_eq!(
+        h.client().can_spend(&stranger, &h.payee, &h.asset, &1),
+        Some(RejectReason::NotRegistered)
+    );
+}
+
+#[test]
+fn can_spend_reports_a_paused_agent() {
+    let h = Harness::new();
+    h.register(&h.policy(1_000, 400));
+    let agent = public(&h.env, &h.agent);
+
+    h.client().pause(&agent);
+    assert_eq!(
+        h.client().can_spend(&agent, &h.payee, &h.asset, &1),
+        Some(RejectReason::Paused)
+    );
+}
+
+#[test]
+fn budget_state_is_reported_as_a_payment_now_would_see_it() {
+    let h = Harness::new();
+    h.register(&h.policy(1_000, 1_000));
+    let agent = public(&h.env, &h.agent);
+
+    assert_eq!(h.check(&h.agent, h.transfer(1_000)), Ok(()));
+    assert_eq!(
+        h.client().get_budget_state(&agent).get(0).unwrap().spent,
+        1_000
+    );
+
+    // A day later the window has rolled, even though nobody has transacted
+    // since. Reporting the stored 1_000 would tell a pre-check the agent is
+    // broke when the chain would accept a payment.
+    h.env.ledger().with_mut(|ledger| {
+        ledger.timestamp = Window::Daily.seconds();
+    });
+    let budgets = h.client().get_budget_state(&agent);
+    assert_eq!(budgets.get(0).unwrap().spent, 0);
+    assert_eq!(budgets.get(0).unwrap().remaining(), 1_000);
+}

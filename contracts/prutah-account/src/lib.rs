@@ -76,6 +76,7 @@ impl From<RejectReason> for Error {
             RejectReason::Paused => Error::RejectPaused,
             RejectReason::BadAsset => Error::RejectBadAsset,
             RejectReason::InvalidAmount => Error::RejectInvalidAmount,
+            RejectReason::NotRegistered => Error::AgentNotFound,
         }
     }
 }
@@ -386,12 +387,65 @@ impl PrutahAccount {
             .map(|state| state.policy)
     }
 
+    /// Budget headroom as a payment right now would see it.
+    ///
+    /// Windows are rolled to the current ledger time before returning, so a
+    /// caller pre-checking off-chain gets the same numbers `__check_auth`
+    /// would use. Returning the stored budgets instead would report a full
+    /// window as exhausted for as long as nobody had transacted since it
+    /// rolled — the pre-check would refuse payments the chain would accept.
     pub fn get_budget_state(env: Env, agent: BytesN<32>) -> Vec<policy::Budget> {
-        env.storage()
+        let now = env.ledger().timestamp();
+        let stored = env
+            .storage()
             .persistent()
             .get::<_, AgentState>(&DataKey::Agent(agent))
             .map(|state| state.policy.budgets)
-            .unwrap_or(Vec::new(&env))
+            .unwrap_or(Vec::new(&env));
+
+        let mut rolled = Vec::new(&env);
+        for budget in stored.iter() {
+            rolled.push_back(budget.rolled(now));
+        }
+        rolled
+    }
+
+    /// Ask whether a payment would be authorized, without making it.
+    ///
+    /// `None` means it would go through; `Some(reason)` is the rule that
+    /// would refuse it. This is the pre-check `payer-sdk` should run before
+    /// building a transaction — failing here costs nothing, while learning
+    /// the same thing from `__check_auth` costs a failed transaction's fee
+    /// and, for an x402 call, a wasted round trip to the API.
+    ///
+    /// It reads the same policy through the same evaluator, so its answer
+    /// matches enforcement at the moment it is asked. It is still a
+    /// forecast: budgets move, windows roll, and an owner can tighten a
+    /// policy between this call and the payment.
+    pub fn can_spend(
+        env: Env,
+        agent: BytesN<32>,
+        payee: Address,
+        asset: Address,
+        amount: i128,
+    ) -> Option<RejectReason> {
+        let state: AgentState = match env.storage().persistent().get(&DataKey::Agent(agent)) {
+            Some(state) => state,
+            None => return Some(RejectReason::NotRegistered),
+        };
+
+        let mut effective = state.policy;
+        effective.active = effective.active && !state.paused;
+
+        policy::evaluate(
+            &env,
+            &effective,
+            env.ledger().timestamp(),
+            &payee,
+            &asset,
+            amount,
+        )
+        .err()
     }
 
     /// Requires the account's own `__check_auth` to have accepted this
