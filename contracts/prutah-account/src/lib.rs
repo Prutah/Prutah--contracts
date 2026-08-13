@@ -197,7 +197,9 @@ impl PrutahAccount {
         if env.ledger().timestamp() < pending.unlock_at {
             return Err(Error::RotationNotReady);
         }
-        env.storage().instance().set(&DataKey::Owner, &pending.new_owner);
+        env.storage()
+            .instance()
+            .set(&DataKey::Owner, &pending.new_owner);
         env.storage().instance().remove(&DataKey::PendingOwner);
         Ok(())
     }

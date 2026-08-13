@@ -22,7 +22,13 @@ pub fn spend(
 ) {
     env.events().publish(
         (symbol_short!("prutah"), symbol_short!("spend")),
-        (agent.clone(), payee.clone(), asset.clone(), amount, budget_state.clone()),
+        (
+            agent.clone(),
+            payee.clone(),
+            asset.clone(),
+            amount,
+            budget_state.clone(),
+        ),
     );
 }
 
@@ -51,8 +57,10 @@ pub fn policy_updated(env: &Env, agent: &BytesN<32>, old_hash: &BytesN<32>, new_
 
 /// Agent registered with a policy.
 pub fn agent_added(env: &Env, agent: &BytesN<32>) {
-    env.events()
-        .publish((symbol_short!("prutah"), topic(env, "agent_added")), agent.clone());
+    env.events().publish(
+        (symbol_short!("prutah"), topic(env, "agent_added")),
+        agent.clone(),
+    );
 }
 
 /// Agent revoked — dead on the next ledger.
@@ -65,12 +73,16 @@ pub fn agent_removed(env: &Env, agent: &BytesN<32>) {
 
 /// Emergency stop without deleting policy state.
 pub fn paused(env: &Env, agent: &BytesN<32>) {
-    env.events()
-        .publish((symbol_short!("prutah"), symbol_short!("paused")), agent.clone());
+    env.events().publish(
+        (symbol_short!("prutah"), symbol_short!("paused")),
+        agent.clone(),
+    );
 }
 
 /// Emergency stop lifted.
 pub fn unpaused(env: &Env, agent: &BytesN<32>) {
-    env.events()
-        .publish((symbol_short!("prutah"), symbol_short!("unpaused")), agent.clone());
+    env.events().publish(
+        (symbol_short!("prutah"), symbol_short!("unpaused")),
+        agent.clone(),
+    );
 }

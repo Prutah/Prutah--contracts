@@ -261,12 +261,15 @@ mod test {
         let asset = Address::generate(&env);
         let mut p = policy(&env, 100, 1_000);
         p.assets.push_back(asset.clone());
-        p.budgets.set(0, Budget {
-            cap: 100,
-            window: Window::Daily,
-            spent: 100,
-            window_start: 0,
-        });
+        p.budgets.set(
+            0,
+            Budget {
+                cap: 100,
+                window: Window::Daily,
+                spent: 100,
+                window_start: 0,
+            },
+        );
 
         // Same window: no headroom left.
         assert_eq!(
