@@ -38,13 +38,11 @@ pub fn evaluate(
         return Err(RejectReason::Paused);
     }
 
-    if let Some(valid_until) = policy.valid_until {
-        if now > valid_until {
-            return Err(RejectReason::Expired);
-        }
+    if policy.is_expired(now) {
+        return Err(RejectReason::Expired);
     }
 
-    if !policy.assets.contains(asset) {
+    if !policy.allows_asset(asset) {
         return Err(RejectReason::BadAsset);
     }
 
@@ -57,19 +55,15 @@ pub fn evaluate(
     }
 
     // Multiple budgets compose with AND semantics: every window must have
-    // headroom, or the whole payment is rejected.
+    // headroom, or the whole payment is rejected. Nothing is committed
+    // until every budget has passed — `rolled` is a candidate the caller
+    // persists only on Ok.
     let mut rolled = Vec::new(policy.budgets.env());
     for budget in policy.budgets.iter() {
-        let next = budget.rolled(now);
-        if next.spent + amount > next.cap {
-            return Err(RejectReason::OverBudget);
-        }
-        rolled.push_back(Budget {
-            cap: next.cap,
-            window: next.window,
-            spent: next.spent + amount,
-            window_start: next.window_start,
-        });
+        let charged = budget
+            .try_spend(now, amount)
+            .ok_or(RejectReason::OverBudget)?;
+        rolled.push_back(charged);
     }
 
     Ok(rolled)
