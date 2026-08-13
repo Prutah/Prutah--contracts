@@ -1,6 +1,6 @@
 //! The `Policy` struct: what an agent is allowed to do, as data.
 
-use soroban_sdk::{contracttype, Address, Vec};
+use soroban_sdk::{contracttype, xdr::ToXdr, Address, Bytes, Env, Vec};
 
 use crate::{Allowlist, Budget};
 
@@ -93,6 +93,42 @@ impl Policy {
         self.active && !self.is_expired(now)
     }
 
+    /// A deterministic fingerprint of the fields that define spend
+    /// authority, for diffing policy changes off-chain.
+    ///
+    /// Not consumed by evaluation — `policy_updated` carries the hash of
+    /// this so an indexer can tell "the owner tightened the cap" from "the
+    /// owner replaced the allowlist" without storing every policy version.
+    /// Covers the numeric mandate and the counterparty set; two policies
+    /// with the same fingerprint permit the same spending.
+    pub fn fingerprint(&self, env: &Env) -> Bytes {
+        let mut bytes = Bytes::new(env);
+        bytes.extend_from_array(&self.per_tx_cap.to_be_bytes());
+        bytes.extend_from_array(&[self.active as u8]);
+        bytes.extend_from_array(&self.valid_until.unwrap_or(0).to_be_bytes());
+
+        for budget in self.budgets.iter() {
+            bytes.extend_from_array(&budget.cap.to_be_bytes());
+            bytes.extend_from_array(&budget.window.seconds().to_be_bytes());
+        }
+
+        for asset in self.assets.iter() {
+            bytes.append(&asset.to_xdr(env));
+        }
+
+        match &self.allowlist {
+            Allowlist::Any => bytes.extend_from_array(&[0u8]),
+            Allowlist::List(payees) => {
+                bytes.extend_from_array(&[1u8]);
+                for payee in payees.iter() {
+                    bytes.append(&payee.to_xdr(env));
+                }
+            }
+        }
+
+        bytes
+    }
+
     /// Reject configurations that are malformed rather than merely strict.
     ///
     /// Called when the owner registers or replaces a policy, so a mistake
@@ -152,6 +188,61 @@ mod test {
             valid_until: None,
             active: true,
         }
+    }
+
+    #[test]
+    fn the_fingerprint_changes_when_spend_authority_changes() {
+        let env = Env::default();
+        let base = policy(&env);
+
+        let mut tighter = base.clone();
+        tighter.per_tx_cap = 50;
+        assert_ne!(base.fingerprint(&env), tighter.fingerprint(&env));
+
+        let mut with_budget = base.clone();
+        with_budget.budgets = Vec::from_array(&env, [Budget::new(1_000, Window::Daily)]);
+        assert_ne!(base.fingerprint(&env), with_budget.fingerprint(&env));
+
+        let mut pinned = base.clone();
+        pinned.allowlist = Allowlist::List(Vec::from_array(&env, [Address::generate(&env)]));
+        assert_ne!(base.fingerprint(&env), pinned.fingerprint(&env));
+
+        let mut with_asset = base.clone();
+        with_asset.assets = Vec::from_array(&env, [Address::generate(&env)]);
+        assert_ne!(base.fingerprint(&env), with_asset.fingerprint(&env));
+    }
+
+    #[test]
+    fn the_fingerprint_ignores_accounting_state() {
+        let env = Env::default();
+        let mut p = policy(&env);
+        p.budgets = Vec::from_array(&env, [Budget::new(1_000, Window::Daily)]);
+
+        let mut spent = p.clone();
+        spent.budgets.set(
+            0,
+            Budget {
+                spent: 400,
+                window_start: 86_400,
+                ..Budget::new(1_000, Window::Daily)
+            },
+        );
+
+        // Spending does not change what an agent is *allowed* to do, so it
+        // must not read as a policy change in the audit trail.
+        assert_eq!(p.fingerprint(&env), spent.fingerprint(&env));
+    }
+
+    #[test]
+    fn windows_of_different_lengths_fingerprint_differently() {
+        let env = Env::default();
+        let mut daily = policy(&env);
+        daily.budgets = Vec::from_array(&env, [Budget::new(1_000, Window::Daily)]);
+        let mut monthly = policy(&env);
+        monthly.budgets = Vec::from_array(&env, [Budget::new(1_000, Window::Monthly)]);
+
+        // Same cap, wildly different mandate.
+        assert_ne!(daily.fingerprint(&env), monthly.fingerprint(&env));
     }
 
     #[test]
