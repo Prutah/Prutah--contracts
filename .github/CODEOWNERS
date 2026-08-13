@@ -1,0 +1,16 @@
+# Everything here is reviewed by the contracts team.
+*                                   @Prutah/contracts
+
+# Security-critical surfaces: the enforcement point itself, the rules it
+# evaluates, and the arithmetic that accounts spend. Two reviews required,
+# per CONTRIBUTING.md.
+/contracts/prutah-account/src/      @Prutah/contracts @Prutah/security
+/policy/src/                        @Prutah/contracts @Prutah/security
+
+# The audit surface downstream repos index against — changing a topic is a
+# breaking change for `backend`.
+/events/src/                        @Prutah/contracts @Prutah/backend
+
+# Toolchain and lockfile changes alter the trusted computing base.
+/rust-toolchain.toml                @Prutah/contracts @Prutah/security
+/Cargo.lock                         @Prutah/contracts @Prutah/security
