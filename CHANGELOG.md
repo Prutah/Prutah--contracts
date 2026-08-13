@@ -43,7 +43,12 @@ with timelocked rotation, and policy templates. Not audited; not on mainnet.
 - Operational scripts: `register-agent`, `revoke-agent`, `pause-agent`,
   `inspect-account`, `check`.
 - CI: tests, formatting, clippy, Wasm build with a size budget, advisories,
-  licenses, and a lockfile freshness check.
+  licenses, a lockfile freshness check, and documentation link checking.
+- A tagged release publishes the Wasm with its sha256, so a deployed
+  contract can be tied back to a reviewed commit.
+- Workspace lints: `unsafe_code` forbidden; wrapping arithmetic, truncating
+  casts, slice indexing, `unwrap`, `expect` and `panic` warned, because each
+  is a way to turn a budget miscalculation into a silent wrong answer.
 
 ### Changed
 
