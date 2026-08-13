@@ -15,7 +15,7 @@ mod window;
 pub use allowlist::Allowlist;
 pub use budget::Budget;
 pub use reject::RejectReason;
-pub use rules::Policy;
+pub use rules::{Policy, PolicyError, MAX_ASSETS, MAX_BUDGETS, MAX_PAYEES};
 pub use window::Window;
 
 use soroban_sdk::{Address, Env, Vec};

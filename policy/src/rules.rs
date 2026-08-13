@@ -4,6 +4,45 @@ use soroban_sdk::{contracttype, Address, Vec};
 
 use crate::{Allowlist, Budget};
 
+/// Most budget windows one policy may compose.
+///
+/// Every budget is walked on every payment inside `__check_auth`, so this
+/// is an instruction-budget ceiling, not a matter of taste. Eight covers
+/// hourly-through-monthly stacking with room to spare.
+pub const MAX_BUDGETS: u32 = 8;
+
+/// Most payees one allowlist may pin, for the same reason.
+pub const MAX_PAYEES: u32 = 64;
+
+/// Most distinct tokens one agent may be permitted to spend.
+pub const MAX_ASSETS: u32 = 8;
+
+/// Why a policy was refused at registration time.
+///
+/// These are configuration errors caught when the owner writes the policy,
+/// not spend refusals — see [`crate::RejectReason`] for the latter. Catching
+/// them here means an operator learns about a malformed policy immediately
+/// instead of discovering it when an agent's payment fails at 3am.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PolicyError {
+    /// A per-transaction cap below zero, which would refuse every payment.
+    NegativePerTxCap,
+    /// A budget cap below zero, likewise.
+    NegativeBudgetCap,
+    /// Pre-credited spend: `spent` must start at or above zero, or the
+    /// agent begins with more headroom than its cap allows.
+    NegativeSpend,
+    /// More budgets than `__check_auth` will walk.
+    TooManyBudgets,
+    /// More payees than `__check_auth` will walk.
+    TooManyPayees,
+    /// More assets than `__check_auth` will walk.
+    TooManyAssets,
+    /// An expiry already in the past — the policy would be dead on arrival.
+    AlreadyExpired,
+}
+
 /// An agent's complete spend mandate.
 ///
 /// Deliberately a declarative struct rather than code: a dashboard, an
@@ -53,11 +92,55 @@ impl Policy {
     pub fn is_live(&self, now: u64) -> bool {
         self.active && !self.is_expired(now)
     }
+
+    /// Reject configurations that are malformed rather than merely strict.
+    ///
+    /// Called when the owner registers or replaces a policy, so a mistake
+    /// surfaces at that moment instead of as a mystery payment failure days
+    /// later. A policy that permits nothing — no assets, an empty
+    /// allowlist, a zero cap — is *valid*: refusing everything is a
+    /// legitimate thing to want. What is rejected here is a policy whose
+    /// numbers cannot mean anything, or one too large to evaluate.
+    pub fn validate(&self, now: u64) -> Result<(), PolicyError> {
+        if self.per_tx_cap < 0 {
+            return Err(PolicyError::NegativePerTxCap);
+        }
+
+        if self.budgets.len() > MAX_BUDGETS {
+            return Err(PolicyError::TooManyBudgets);
+        }
+
+        if let Some(payees) = self.allowlist.len() {
+            if payees > MAX_PAYEES {
+                return Err(PolicyError::TooManyPayees);
+            }
+        }
+
+        if self.assets.len() > MAX_ASSETS {
+            return Err(PolicyError::TooManyAssets);
+        }
+
+        for budget in self.budgets.iter() {
+            if budget.cap < 0 {
+                return Err(PolicyError::NegativeBudgetCap);
+            }
+            if budget.spent < 0 {
+                return Err(PolicyError::NegativeSpend);
+            }
+        }
+
+        if self.is_expired(now) {
+            return Err(PolicyError::AlreadyExpired);
+        }
+
+        Ok(())
+    }
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::Window;
     use soroban_sdk::{testutils::Address as _, Env};
 
     fn policy(env: &Env) -> Policy {
@@ -98,6 +181,96 @@ mod test {
     fn no_expiry_never_expires() {
         let env = Env::default();
         assert!(!policy(&env).is_expired(u64::MAX));
+    }
+
+    #[test]
+    fn a_policy_that_permits_nothing_is_still_valid() {
+        let env = Env::default();
+        let mut p = policy(&env);
+        p.per_tx_cap = 0;
+        p.allowlist = Allowlist::List(Vec::new(&env));
+
+        // Refusing everything is a legitimate configuration — parking an
+        // agent without deleting its accounting.
+        assert_eq!(p.validate(0), Ok(()));
+    }
+
+    #[test]
+    fn negative_caps_are_rejected_at_registration() {
+        let env = Env::default();
+        let mut p = policy(&env);
+        p.per_tx_cap = -1;
+        assert_eq!(p.validate(0), Err(PolicyError::NegativePerTxCap));
+
+        let mut p = policy(&env);
+        p.budgets = Vec::from_array(&env, [Budget::new(-1, Window::Daily)]);
+        assert_eq!(p.validate(0), Err(PolicyError::NegativeBudgetCap));
+    }
+
+    #[test]
+    fn pre_credited_spend_is_rejected() {
+        let env = Env::default();
+        let mut p = policy(&env);
+        p.budgets = Vec::from_array(
+            &env,
+            [Budget {
+                spent: -500,
+                ..Budget::new(1_000, Window::Daily)
+            }],
+        );
+
+        // Negative spend would start the agent with 1_500 of headroom
+        // against a cap of 1_000.
+        assert_eq!(p.validate(0), Err(PolicyError::NegativeSpend));
+    }
+
+    #[test]
+    fn oversized_policies_are_rejected() {
+        let env = Env::default();
+
+        let mut p = policy(&env);
+        for _ in 0..=MAX_BUDGETS {
+            p.budgets.push_back(Budget::new(1, Window::Daily));
+        }
+        assert_eq!(p.validate(0), Err(PolicyError::TooManyBudgets));
+
+        let mut p = policy(&env);
+        let mut payees = Vec::new(&env);
+        for _ in 0..=MAX_PAYEES {
+            payees.push_back(Address::generate(&env));
+        }
+        p.allowlist = Allowlist::List(payees);
+        assert_eq!(p.validate(0), Err(PolicyError::TooManyPayees));
+
+        let mut p = policy(&env);
+        for _ in 0..=MAX_ASSETS {
+            p.assets.push_back(Address::generate(&env));
+        }
+        assert_eq!(p.validate(0), Err(PolicyError::TooManyAssets));
+    }
+
+    #[test]
+    fn a_policy_that_is_already_expired_is_rejected() {
+        let env = Env::default();
+        let mut p = policy(&env);
+        p.valid_until = Some(50);
+
+        assert_eq!(p.validate(0), Ok(()));
+        assert_eq!(p.validate(50), Ok(()));
+        assert_eq!(p.validate(51), Err(PolicyError::AlreadyExpired));
+    }
+
+    #[test]
+    fn limits_are_inclusive() {
+        let env = Env::default();
+        let mut p = policy(&env);
+        for _ in 0..MAX_BUDGETS {
+            p.budgets.push_back(Budget::new(1, Window::Daily));
+        }
+        for _ in 0..MAX_ASSETS {
+            p.assets.push_back(Address::generate(&env));
+        }
+        assert_eq!(p.validate(0), Ok(()));
     }
 
     #[test]
